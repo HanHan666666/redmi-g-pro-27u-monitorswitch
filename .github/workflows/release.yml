@@ -33,6 +33,9 @@ jobs:
           test "${TAG_VERSION#v}" = "$VERSION"
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
 
+      - name: Run macOS Core unit tests
+        run: ./test.sh
+
       - name: Build MonitorSwitch.app
         run: ./build.sh
 

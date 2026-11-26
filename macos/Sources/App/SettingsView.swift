@@ -1,0 +1,149 @@
+import SwiftUI
+import AppKit
+
+@MainActor
+final class SettingsPanelController: NSObject, NSWindowDelegate {
+    static let shared = SettingsPanelController()
+    private var panel: NSPanel?
+
+    func show(state: AppState, initial: String, onSave: @escaping (String) -> Void) {
+        let view = SettingsView(state: state, address: initial, onSave: onSave)
+        let hosting = NSHostingController(rootView: view)
+        hosting.sizingOptions = .preferredContentSize
+        if let panel {
+            panel.contentViewController = hosting
+            panel.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+        let newPanel = NSPanel(contentViewController: hosting)
+        newPanel.title = "显示器设置"
+        newPanel.styleMask = [.titled, .closable]
+        newPanel.isFloatingPanel = true
+        newPanel.level = .floating
+        newPanel.isReleasedWhenClosed = false
+        newPanel.delegate = self
+        newPanel.center()
+        newPanel.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        panel = newPanel
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        // 关窗后压回无 Dock 模式（弹窗期间系统可能把应用提升为常规应用）
+        NSApplication.shared.setActivationPolicy(.accessory)
+    }
+}
+
+struct SettingsView: View {
+    @ObservedObject var state: AppState
+    @State var address: String
+    let onSave: (String) -> Void
+    @State private var invalid = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("显示器 ADB 地址").font(.headline)
+                Text("在显示器上开启「网络 ADB 调试」后获得的 IP 地址，端口可省略（默认 5555）。")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                TextField("例如 192.168.1.100:5555", text: $address)
+                    .textFieldStyle(.roundedBorder)
+                    .accessibilityLabel("显示器 ADB 地址")
+                    .onChange(of: address) { _ in invalid = false }
+                if invalid {
+                    Text("地址无效，请检查后重试").font(.caption).foregroundColor(.red)
+                }
+            }
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("音量快捷键").font(.headline)
+                Toggle("接管键盘音量键（静音 / 音量±）", isOn: $state.captureVolumeKeys)
+                    .toggleStyle(.switch)
+                Text("显示器在线时直接控制显示器音量，离线自动回退系统音量；按住 ⌥ Option 可临时调节系统音量。慢按 ±1、快按或长按自动加速至 ±2 / ±5。")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if state.captureVolumeKeys {
+                    permissionStatusView
+                        .padding(.top, 2)
+                }
+            }
+
+            HStack {
+                Spacer()
+                Button("取消") {
+                    NSApp.keyWindow?.close()
+                }
+                .keyboardShortcut(.cancelAction)
+                Button("保存地址") {
+                    if Config.normalize(address) != nil {
+                        invalid = false
+                        NSApp.keyWindow?.close()
+                        onSave(address)
+                    } else {
+                        invalid = true
+                    }
+                }
+                .keyboardShortcut(.defaultAction)
+            }
+            .padding(.top, 4)
+        }
+        .padding(24)
+        .frame(width: 390)
+        .onAppear {
+            state.refreshVolumeKeyCapture()
+        }
+    }
+
+    @ViewBuilder
+    private var permissionStatusView: some View {
+        if state.volumeTapActive {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(Color.green)
+                    .frame(width: 7, height: 7)
+                Text("已启用（辅助功能权限正常）")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundColor(.orange)
+                        .font(.caption)
+                    Text(state.accessibilityGranted ? "事件拦截未生效，请重试或重新勾选辅助功能权限。" : "需要授予「辅助功能」权限才能拦截系统音量键。")
+                        .font(.caption)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                HStack(spacing: 8) {
+                    Button("打开系统设置") {
+                        state.openAccessibilitySettings()
+                    }
+                    .controlSize(.small)
+                    Button("重新检测") {
+                        state.refreshVolumeKeyCapture()
+                    }
+                    .controlSize(.small)
+                }
+                Text("若本地重新编译覆盖安装了应用，请在「系统设置 → 隐私与安全性 → 辅助功能」中移除旧项后重新勾选。")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+            .overlay {
+                RoundedRectangle(cornerRadius: 8)
+                    .strokeBorder(Color.orange.opacity(0.25))
+            }
+        }
+    }
+}

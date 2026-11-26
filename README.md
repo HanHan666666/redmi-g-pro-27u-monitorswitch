@@ -10,7 +10,7 @@
 
 | 平台 | 实现 | 入口 |
 |---|---|---|
-| macOS | SwiftUI 菜单栏应用（`MonitorSwitch.swift`，单文件） | 菜单栏图标 |
+| macOS | SwiftUI 菜单栏应用（`macos/Sources/`，按 Core / App 分层） | 菜单栏图标 |
 | Windows | **C++ / C++/WinRT + WinUI 3** 原生桌面应用 | 桌面右下角托盘图标 |
 
 ## 兼容性
@@ -62,12 +62,15 @@ Windows 版额外的桌面平台适配：
 
 从 [Releases](https://github.com/HanHan666666/redmi-g-pro-27u-monitorswitch/releases) 下载 `MonitorSwitch-*-macOS.zip`，解压后将 `MonitorSwitch.app` 拖入「应用程序」文件夹。发布页同时提供 SHA-256 校验文件。
 
-从源码构建：
+从源码构建与测试：
 
 ```bash
-./build.sh          # 产出 build/MonitorSwitch.app（ad-hoc 签名，本机自用）
+./test.sh           # 运行 macOS Core 单元测试（无需 Xcode）
+./build.sh          # 产出 build/MonitorSwitch.app（默认自动用本机 "MonitorSwitch Dev" 证书，无则回退 ad-hoc 签名）
 ./install.sh        # 构建并安装到 /Applications，然后启动
 ```
+
+> 提示：如果开启了「接管键盘音量键」并频繁本地重新编译安装，可在「钥匙串访问」中创建一个名为 `MonitorSwitch Dev` 的本地自签名代码签名证书；`build.sh` 会自动使用它签名，覆盖安装后不再需要反复重新勾选辅助功能权限。
 
 macOS 版本号由根目录的 `VERSION.txt` 管理。推送 `macos-v1.2.0` 这样的标签会自动构建并发布 macOS ZIP 与校验文件，标签版本须与 `VERSION.txt` 一致。
 
@@ -110,8 +113,11 @@ GitHub Actions 在推送 `main`、提交 Windows 相关 PR 或手动运行时自
 ## 目录结构
 
 ```
-MonitorSwitch.swift        macOS 版（SwiftUI，单文件）
-build.sh / install.sh      macOS 构建 / 安装脚本
+macos/                     macOS 版（SwiftUI，Core / App 分层）
+  Sources/Core/            无 UI 核心模块：Config / Adb / Device / 步进加速 / 音量键策略 / 尾次合并写入队列
+  Sources/App/             应用层：MonitorSwitchApp / @MainActor AppState / EventTap / HUD / 面板与设置
+  Tests/                   macOS Core 单元测试（零依赖，仅需 CommandLineTools）
+build.sh / test.sh / install.sh  macOS 构建 / 测试 / 安装脚本
 windows/                   Windows 版（C++/WinUI 3）
   MonitorSwitch.vcxproj    项目文件（NuGet：Microsoft.WindowsAppSDK 1.8）
   App.h / App.cpp         应用入口：轮询定时器、托盘图标、单实例

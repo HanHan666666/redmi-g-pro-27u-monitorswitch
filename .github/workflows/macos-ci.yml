@@ -1,0 +1,44 @@
+name: macOS CI
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "macos/**"
+      - "Assets/**"
+      - "build.sh"
+      - "test.sh"
+      - "VERSION.txt"
+      - ".github/workflows/macos-ci.yml"
+  pull_request:
+    paths:
+      - "macos/**"
+      - "Assets/**"
+      - "build.sh"
+      - "test.sh"
+      - "VERSION.txt"
+      - ".github/workflows/macos-ci.yml"
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run macOS Core unit tests
+        run: ./test.sh
+
+      - name: Build MonitorSwitch.app
+        run: ./build.sh
+
+      - name: Verify app bundle
+        run: |
+          VERSION="$(tr -d '\r\n' < VERSION.txt)"
+          codesign --verify --deep --strict "build/MonitorSwitch.app"
+          plutil -lint "build/MonitorSwitch.app/Contents/Info.plist"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :LSUIElement' build/MonitorSwitch.app/Contents/Info.plist)" = "true"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' build/MonitorSwitch.app/Contents/Info.plist)" = "$VERSION"
+          test -s "build/MonitorSwitch.app/Contents/Resources/MtkDirectTool.jar"
+          test -s "build/MonitorSwitch.app/Contents/Resources/VolDirectTool.jar"

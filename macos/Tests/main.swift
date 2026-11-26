@@ -1,0 +1,314 @@
+import Foundation
+
+// 零依赖 macOS Core 单元测试（兼容仅装 CommandLineTools 的环境，无需 Xcode/XCTest）
+
+private var totalTests = 0
+private var failedTests = 0
+
+private func runTest(_ name: String, _ body: () throws -> Void) {
+    totalTests += 1
+    do {
+        try body()
+        print("  ✓ \(name)")
+    } catch {
+        failedTests += 1
+        fputs("  ✗ \(name): \(error)\n", stderr)
+    }
+}
+
+private struct AssertionFailure: Error, CustomStringConvertible {
+    let description: String
+}
+
+private func expect(_ condition: Bool, _ message: String) throws {
+    if !condition {
+        throw AssertionFailure(description: message)
+    }
+}
+
+private func expectEqual<T: Equatable>(_ actual: T, _ expected: T, _ message: String = "") throws {
+    if actual != expected {
+        let prefix = message.isEmpty ? "" : "\(message): "
+        throw AssertionFailure(description: "\(prefix)expected \(expected), got \(actual)")
+    }
+}
+
+// MARK: - 1. Config.normalize
+
+print("Config:")
+runTest("补齐默认 5555 端口并清理空白") {
+    try expectEqual(Config.normalize(" 192.168.1.100 \n"), "192.168.1.100:5555")
+    try expectEqual(Config.normalize("10.0.0.8:5556"), "10.0.0.8:5556")
+}
+
+runTest("拒绝空串和不含点号的无效地址") {
+    try expectEqual(Config.normalize(""), nil)
+    try expectEqual(Config.normalize("   "), nil)
+    try expectEqual(Config.normalize("localhost"), nil)
+}
+
+// MARK: - 2. DeviceVolume.parse
+
+print("DeviceVolume:")
+runTest("解析标准 media_session 输出") {
+    let parsed = DeviceVolume.parse("[V] volume is 18 in range [0..100]")
+    try expect(parsed != nil, "should parse standard output")
+    try expectEqual(parsed?.value, 18)
+    try expectEqual(parsed?.max, 100)
+}
+
+runTest("解析边界值与拒绝非法文本") {
+    let zero = DeviceVolume.parse("volume is 0 in range [0..15]")
+    try expectEqual(zero?.value, 0)
+    try expectEqual(zero?.max, 15)
+    try expect(DeviceVolume.parse("error: no device") == nil, "should return nil for invalid output")
+}
+
+// MARK: - 3. VolumeStepAccelerator
+
+print("VolumeStepAccelerator:")
+runTest("慢按保持 ±1 精调") {
+    var acc = VolumeStepAccelerator()
+    let steps = [1.0, 1.5, 2.0, 2.6].compactMap { acc.nextStep(direction: 1, isRepeat: false, now: $0) }
+    try expectEqual(steps, [1, 1, 1, 1])
+}
+
+runTest("较快连按平滑升档 1 → 2 → 5") {
+    var acc = VolumeStepAccelerator()
+    let steps = [1.0, 1.25, 1.50, 1.75, 2.00, 2.25].compactMap { acc.nextStep(direction: 1, isRepeat: false, now: $0) }
+    try expectEqual(steps, [1, 2, 2, 2, 5, 5])
+}
+
+runTest("极快连按更快升至 5") {
+    var acc = VolumeStepAccelerator()
+    let steps = [1.0, 1.14, 1.28, 1.42].compactMap { acc.nextStep(direction: 1, isRepeat: false, now: $0) }
+    try expectEqual(steps, [1, 2, 5, 5])
+}
+
+runTest("反向按键立即回落 ±1") {
+    var acc = VolumeStepAccelerator()
+    _ = acc.nextStep(direction: 1, isRepeat: false, now: 1.00)
+    _ = acc.nextStep(direction: 1, isRepeat: false, now: 1.14)
+    try expectEqual(acc.nextStep(direction: 1, isRepeat: false, now: 1.28), 5)
+    try expectEqual(acc.nextStep(direction: -1, isRepeat: false, now: 1.40), 1)
+}
+
+runTest("长按 repeat 节流并从 ±2 升档至 ±5") {
+    var acc = VolumeStepAccelerator()
+    var steps: [Int] = []
+    if let first = acc.nextStep(direction: 1, isRepeat: false, now: 10.0) {
+        steps.append(first)
+    }
+    for i in 0..<15 {
+        let t = 10.5 + Double(i) * 0.033
+        if let step = acc.nextStep(direction: 1, isRepeat: true, now: t) {
+            steps.append(step)
+        }
+    }
+    try expectEqual(steps, [1, 2, 2, 5, 5, 5])
+}
+
+// MARK: - 4. VolumeKeyPolicy
+
+print("VolumeKeyPolicy:")
+runTest("离线或关闭开关时直接放行给系统") {
+    var policy = VolumeKeyPolicy()
+    let down = VolumeKeyEvent(keyCode: VolumeKeyEvent.keySoundUp, state: .down, isRepeat: false, modifiers: [])
+    let up = VolumeKeyEvent(keyCode: VolumeKeyEvent.keySoundUp, state: .up, isRepeat: false, modifiers: [])
+    try expectEqual(policy.decide(event: down, shouldCapture: false), .passThrough)
+    try expectEqual(policy.decide(event: up, shouldCapture: false), .passThrough)
+}
+
+runTest("在线时成对消费音量与静音键，且静音忽略 repeat") {
+    var policy = VolumeKeyPolicy()
+    let upDown = VolumeKeyEvent(keyCode: VolumeKeyEvent.keySoundUp, state: .down, isRepeat: false, modifiers: [])
+    let upUp = VolumeKeyEvent(keyCode: VolumeKeyEvent.keySoundUp, state: .up, isRepeat: false, modifiers: [])
+    try expectEqual(policy.decide(event: upDown, shouldCapture: true), .consume(.volumeUp(isRepeat: false)))
+    try expectEqual(policy.decide(event: upUp, shouldCapture: true), .consume(nil))
+
+    let muteDown = VolumeKeyEvent(keyCode: VolumeKeyEvent.keyMute, state: .down, isRepeat: false, modifiers: [])
+    let muteRepeat = VolumeKeyEvent(keyCode: VolumeKeyEvent.keyMute, state: .down, isRepeat: true, modifiers: [])
+    let muteUp = VolumeKeyEvent(keyCode: VolumeKeyEvent.keyMute, state: .up, isRepeat: false, modifiers: [])
+    try expectEqual(policy.decide(event: muteDown, shouldCapture: true), .consume(.mute))
+    try expectEqual(policy.decide(event: muteRepeat, shouldCapture: true), .consume(nil))
+    try expectEqual(policy.decide(event: muteUp, shouldCapture: true), .consume(nil))
+}
+
+runTest("按住 Option 剥离标志透传系统音量，松开 Option 后 keyUp 仍配对剥离") {
+    var policy = VolumeKeyPolicy()
+    let down = VolumeKeyEvent(keyCode: VolumeKeyEvent.keySoundDown, state: .down, isRepeat: false, modifiers: [.option])
+    let upWithoutOption = VolumeKeyEvent(keyCode: VolumeKeyEvent.keySoundDown, state: .up, isRepeat: false, modifiers: [])
+    try expectEqual(policy.decide(event: down, shouldCapture: true), .passThroughStrippingOption)
+    try expectEqual(policy.decide(event: upWithoutOption, shouldCapture: true), .passThroughStrippingOption)
+}
+
+runTest("Shift+Option、Command、Control 组合键原样放行") {
+    var policy = VolumeKeyPolicy()
+    for mods: VolumeKeyModifiers in [[.shift, .option], [.command], [.control]] {
+        let down = VolumeKeyEvent(keyCode: VolumeKeyEvent.keySoundUp, state: .down, isRepeat: false, modifiers: mods)
+        try expectEqual(policy.decide(event: down, shouldCapture: true), .passThrough)
+    }
+}
+
+runTest("按键途中设备掉线，仍正确吞掉匹配的 keyUp 避免泄漏") {
+    var policy = VolumeKeyPolicy()
+    let down = VolumeKeyEvent(keyCode: VolumeKeyEvent.keySoundUp, state: .down, isRepeat: false, modifiers: [])
+    let up = VolumeKeyEvent(keyCode: VolumeKeyEvent.keySoundUp, state: .up, isRepeat: false, modifiers: [])
+    try expectEqual(policy.decide(event: down, shouldCapture: true), .consume(.volumeUp(isRepeat: false)))
+    try expectEqual(policy.decide(event: up, shouldCapture: false), .consume(nil))
+}
+
+runTest("非音量媒体键原样放行") {
+    var policy = VolumeKeyPolicy()
+    let brightnessUp = VolumeKeyEvent(keyCode: 2, state: .down, isRepeat: false, modifiers: [])
+    try expectEqual(policy.decide(event: brightnessUp, shouldCapture: true), .passThrough)
+}
+
+// MARK: - 5. VolumeSyncQueue
+
+print("VolumeSyncQueue:")
+runTest("防抖窗口内多次连按合并为单次直写") {
+    let lock = NSLock()
+    var directWrites: [Int] = []
+    var queryCount = 0
+    let settled = DispatchSemaphore(value: 0)
+    var settledValue: Int? = -999
+
+    let backend = VolumeSyncBackend(
+        setDirect: { target in
+            lock.lock(); directWrites.append(target); lock.unlock()
+        },
+        queryVolume: {
+            lock.lock()
+            queryCount += 1
+            let latest = directWrites.last ?? 0
+            lock.unlock()
+            return (latest, 100)
+        },
+        stepByKeyEvent: { _ in },
+        sleep: { Thread.sleep(forTimeInterval: $0) }
+    )
+    let timing = VolumeSyncTiming(maxDebounceWait: 0.12, verifyWaitStep: 0.002, verifyWaitSteps: 3, fallbackSettleWait: 0.005)
+    let cbQueue = DispatchQueue(label: "test.cb.coalesce")
+    let queue = VolumeSyncQueue(backend: backend, timing: timing, workerQueue: DispatchQueue(label: "test.worker.coalesce"), callbackQueue: cbQueue)
+    queue.onSettled = { corrected in
+        settledValue = corrected
+        settled.signal()
+    }
+
+    cbQueue.sync {
+        queue.enqueue(target: 21, debounce: 0.04)
+        queue.enqueue(target: 23, debounce: 0.04)
+        queue.enqueue(target: 25, debounce: 0.04)
+        queue.enqueue(target: 30, debounce: 0.04)
+    }
+
+    try expect(settled.wait(timeout: .now() + 1.0) == .success, "should settle in time")
+    lock.lock()
+    let writes = directWrites
+    let queries = queryCount
+    lock.unlock()
+    try expectEqual(writes, [30], "rapid burst within debounce window should coalesce to a single write")
+    try expectEqual(queries, 1)
+    try expectEqual(settledValue, nil)
+}
+
+runTest("执行中到达新目标时打断等待并直接追最新值") {
+    let lock = NSLock()
+    var directWrites: [Int] = []
+    var queryCount = 0
+    let firstStarted = DispatchSemaphore(value: 0)
+    let allowFirstFinish = DispatchSemaphore(value: 0)
+    let settled = DispatchSemaphore(value: 0)
+
+    let backend = VolumeSyncBackend(
+        setDirect: { target in
+            lock.lock()
+            let isFirst = directWrites.isEmpty
+            directWrites.append(target)
+            lock.unlock()
+            if isFirst {
+                firstStarted.signal()
+                _ = allowFirstFinish.wait(timeout: .now() + 1.0)
+            }
+        },
+        queryVolume: {
+            lock.lock()
+            queryCount += 1
+            let latest = directWrites.last ?? 0
+            lock.unlock()
+            return (latest, 100)
+        },
+        stepByKeyEvent: { _ in },
+        sleep: { Thread.sleep(forTimeInterval: $0) }
+    )
+    let timing = VolumeSyncTiming(maxDebounceWait: 0.10, verifyWaitStep: 0.002, verifyWaitSteps: 3, fallbackSettleWait: 0.005)
+    let cbQueue = DispatchQueue(label: "test.cb.inflight")
+    let queue = VolumeSyncQueue(backend: backend, timing: timing, workerQueue: DispatchQueue(label: "test.worker.inflight"), callbackQueue: cbQueue)
+    queue.onSettled = { _ in settled.signal() }
+
+    cbQueue.sync { queue.enqueue(target: 20, debounce: 0) }
+    try expect(firstStarted.wait(timeout: .now() + 1.0) == .success, "first write should start")
+
+    // 第一笔执行期间连发 3 个新值，应只保留最后的 45，且跳过 20 的中间校验
+    cbQueue.sync {
+        queue.enqueue(target: 25, debounce: 0.05)
+        queue.enqueue(target: 35, debounce: 0.05)
+        queue.enqueue(target: 45, debounce: 0.05)
+    }
+    allowFirstFinish.signal()
+
+    try expect(settled.wait(timeout: .now() + 1.0) == .success, "should settle after chasing latest")
+    lock.lock()
+    let writes = directWrites
+    let queries = queryCount
+    lock.unlock()
+    try expectEqual(writes, [20, 45], "in-flight burst should skip intermediate values")
+    try expectEqual(queries, 1, "should only verify once on final settled value")
+}
+
+runTest("直写未生效时自动走 keyevent 回退并回传真实校准值") {
+    let lock = NSLock()
+    var deviceVol = 10
+    var keySteps: [Int] = []
+    let settled = DispatchSemaphore(value: 0)
+    var settledValue: Int?
+
+    let backend = VolumeSyncBackend(
+        setDirect: { _ in
+            // 模拟 VolDirect 未生效，deviceVol 保持不变
+        },
+        queryVolume: {
+            lock.lock(); defer { lock.unlock() }
+            return (deviceVol, 100)
+        },
+        stepByKeyEvent: { step in
+            lock.lock()
+            keySteps.append(step)
+            deviceVol += step - 1 // 模拟设备端实际少步进 1 格，检验回传校准值
+            lock.unlock()
+        },
+        sleep: { Thread.sleep(forTimeInterval: $0) }
+    )
+    let timing = VolumeSyncTiming(maxDebounceWait: 0.10, verifyWaitStep: 0.002, verifyWaitSteps: 2, fallbackSettleWait: 0.005)
+    let cbQueue = DispatchQueue(label: "test.cb.fallback")
+    let queue = VolumeSyncQueue(backend: backend, timing: timing, workerQueue: DispatchQueue(label: "test.worker.fallback"), callbackQueue: cbQueue)
+    queue.onSettled = { corrected in
+        settledValue = corrected
+        settled.signal()
+    }
+
+    cbQueue.sync { queue.enqueue(target: 18, debounce: 0) }
+    try expect(settled.wait(timeout: .now() + 1.0) == .success, "fallback should settle")
+    try expectEqual(keySteps, [8], "fallback should send delta +8")
+    try expectEqual(settledValue, 17, "should report actual verified volume back to state")
+}
+
+print("")
+if failedTests == 0 {
+    print("✅ 全部 \(totalTests) 项 macOS 核心测试通过")
+    exit(0)
+} else {
+    fputs("❌ \(failedTests)/\(totalTests) 项测试失败\n", stderr)
+    exit(1)
+}

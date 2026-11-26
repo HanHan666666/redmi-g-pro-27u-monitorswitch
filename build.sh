@@ -1,5 +1,9 @@
 #!/bin/zsh
-# 构建 MonitorSwitch.app（本机自用，ad-hoc 签名）
+# 构建 MonitorSwitch.app
+# 签名策略（优先级从高到低）：
+#   1. 环境变量 CODESIGN_IDENTITY 指定证书（如 CODESIGN_IDENTITY="MonitorSwitch Dev" ./build.sh）
+#   2. 自动探测本机钥匙串中名为 "MonitorSwitch Dev" 的自签名代码签名证书（重编译安装不掉辅助功能权限）
+#   3. 回退为 ad-hoc 签名（-）
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -10,12 +14,13 @@ if [[ ! "$VERSION" =~ '^[0-9]+\.[0-9]+\.[0-9]+$' ]]; then
 fi
 
 APP=build/MonitorSwitch.app
-rm -rf build
+rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS"
 
 swiftc -O -swift-version 5 -parse-as-library \
   -target arm64-apple-macos13.0 \
-  MonitorSwitch.swift \
+  macos/Sources/Core/*.swift \
+  macos/Sources/App/*.swift \
   -o "$APP/Contents/MacOS/MonitorSwitch"
 
 cat > "$APP/Contents/Info.plist" <<'PLIST'
@@ -31,7 +36,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>CFBundleShortVersionString</key><string>1.0.0</string>
     <key>CFBundleVersion</key><string>1</string>
     <key>LSMinimumSystemVersion</key><string>13.0</string>
-    <key>LSUIInterface</key><true/>
+    <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSPrincipalClass</key><string>NSApplication</string>
 </dict>
@@ -59,5 +64,14 @@ for jar in MtkDirectTool VolDirectTool; do
   fi
 done
 
-codesign --force --sign - "$APP"
-echo "✅ 构建完成: $PWD/$APP"
+SIGN_IDENTITY="${CODESIGN_IDENTITY:-}"
+if [ -z "$SIGN_IDENTITY" ]; then
+  if security find-identity -v -p codesigning 2>/dev/null | grep -Fq '"MonitorSwitch Dev"'; then
+    SIGN_IDENTITY="MonitorSwitch Dev"
+  else
+    SIGN_IDENTITY="-"
+  fi
+fi
+
+codesign --force --deep --sign "$SIGN_IDENTITY" "$APP"
+echo "✅ 构建完成: $PWD/$APP（签名: $SIGN_IDENTITY）"
