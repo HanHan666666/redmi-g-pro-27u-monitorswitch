@@ -45,6 +45,12 @@ final class AppState: ObservableObject {
         self.captureVolumeKeys = Config.captureVolumeKeys
         self.accessibilityGranted = VolumeKeyInterceptor.isAccessibilityTrusted(prompt: false)
 
+        volumeQueue.onDispatch = { [volumeLog] target in
+            volumeLog.info("下发目标音量 → \(target, privacy: .public)")
+        }
+        volumeQueue.onFallback = { [volumeLog] target, actual in
+            volumeLog.info("直写未生效（当前 \(actual, privacy: .public)），回退 keyevent → \(target, privacy: .public)")
+        }
         volumeQueue.onSettled = { [weak self] correctedValue in
             MainActor.assumeIsolated {
                 guard let self, !self.isDraggingVolume else { return }
@@ -297,7 +303,8 @@ final class AppState: ObservableObject {
         guard target != current || (wasMuted && !isMuted) else { return }
         let sign = direction > 0 ? "+" : "-"
         volumeLog.info("按键音量 \(current, privacy: .public) → \(target, privacy: .public) (\(sign, privacy: .public)\(step, privacy: .public))")
-        volumeQueue.enqueue(target: target, debounce: 0.09)
+        // 纯停手缓冲：连按/长按期间只更新悬浮窗目标值，停手 350ms 后一步到位直写最终音量
+        volumeQueue.enqueue(target: target, debounce: 0.35)
     }
 
     // MARK: 音量滑块与静音

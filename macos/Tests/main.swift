@@ -167,7 +167,7 @@ runTest("非音量媒体键原样放行") {
 // MARK: - 5. VolumeSyncQueue
 
 print("VolumeSyncQueue:")
-runTest("防抖窗口内多次连按合并为单次直写") {
+runTest("纯停手防抖：持续连按期间不发中间值，停手后一步到位直写最终目标") {
     let lock = NSLock()
     var directWrites: [Int] = []
     var queryCount = 0
@@ -188,7 +188,7 @@ runTest("防抖窗口内多次连按合并为单次直写") {
         stepByKeyEvent: { _ in },
         sleep: { Thread.sleep(forTimeInterval: $0) }
     )
-    let timing = VolumeSyncTiming(maxDebounceWait: 0.12, verifyWaitStep: 0.002, verifyWaitSteps: 3, fallbackSettleWait: 0.005)
+    let timing = VolumeSyncTiming(verifyAttempts: 3, verifyWaitStep: 0.002, verifyWaitStepsPerAttempt: 3, fallbackSettleWait: 0.005)
     let cbQueue = DispatchQueue(label: "test.cb.coalesce")
     let queue = VolumeSyncQueue(backend: backend, timing: timing, workerQueue: DispatchQueue(label: "test.worker.coalesce"), callbackQueue: cbQueue)
     queue.onSettled = { corrected in
@@ -196,27 +196,79 @@ runTest("防抖窗口内多次连按合并为单次直写") {
         settled.signal()
     }
 
-    cbQueue.sync {
-        queue.enqueue(target: 21, debounce: 0.04)
-        queue.enqueue(target: 23, debounce: 0.04)
-        queue.enqueue(target: 25, debounce: 0.04)
-        queue.enqueue(target: 30, debounce: 0.04)
+    // 模拟 5 次持续连按（每次间隔 25ms，小于 70ms 防抖时间），期间应一次都不发
+    for value in [9, 11, 13, 15, 20] {
+        cbQueue.sync { queue.enqueue(target: value, debounce: 0.07) }
+        Thread.sleep(forTimeInterval: 0.025)
     }
+    lock.lock()
+    let midBurstWrites = directWrites
+    lock.unlock()
+    try expectEqual(midBurstWrites, [], "should not send intermediate values while still tapping")
 
-    try expect(settled.wait(timeout: .now() + 1.0) == .success, "should settle in time")
+    try expect(settled.wait(timeout: .now() + 1.0) == .success, "should settle after stop")
     lock.lock()
     let writes = directWrites
     let queries = queryCount
     lock.unlock()
-    try expectEqual(writes, [30], "rapid burst within debounce window should coalesce to a single write")
+    try expectEqual(writes, [20], "should send exactly one direct write to final target 20")
     try expectEqual(queries, 1)
     try expectEqual(settledValue, nil)
 }
 
-runTest("执行中到达新目标时打断等待并直接追最新值") {
+runTest("慢直写回归：app_process 延迟生效时不误触发 keyevent 导致音量二次叠加") {
+    let lock = NSLock()
+    var deviceVol = 3
+    var queryCount = 0
+    var keySteps: [Int] = []
+    let settled = DispatchSemaphore(value: 0)
+    var settledValue: Int? = -999
+
+    let backend = VolumeSyncBackend(
+        setDirect: { target in
+            // 模拟设备端 app_process 异步执行：第 1 次校验时尚未生效，第 2 次校验时已到位
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.02) {
+                lock.lock(); deviceVol = target; lock.unlock()
+            }
+        },
+        queryVolume: {
+            lock.lock(); defer { lock.unlock() }
+            queryCount += 1
+            return (deviceVol, 100)
+        },
+        stepByKeyEvent: { step in
+            lock.lock()
+            keySteps.append(step)
+            deviceVol += step
+            lock.unlock()
+        },
+        sleep: { Thread.sleep(forTimeInterval: $0) }
+    )
+    let timing = VolumeSyncTiming(verifyAttempts: 3, verifyWaitStep: 0.004, verifyWaitStepsPerAttempt: 3, fallbackSettleWait: 0.005)
+    let cbQueue = DispatchQueue(label: "test.cb.slowdirect")
+    let queue = VolumeSyncQueue(backend: backend, timing: timing, workerQueue: DispatchQueue(label: "test.worker.slowdirect"), callbackQueue: cbQueue)
+    queue.onSettled = { corrected in
+        settledValue = corrected
+        settled.signal()
+    }
+
+    cbQueue.sync { queue.enqueue(target: 15, debounce: 0) }
+    try expect(settled.wait(timeout: .now() + 1.0) == .success, "should settle after slow VolDirect lands")
+    lock.lock()
+    let finalVol = deviceVol
+    let steps = keySteps
+    let queries = queryCount
+    lock.unlock()
+    try expectEqual(steps, [], "must NOT trigger keyevent fallback while VolDirect is still landing")
+    try expectEqual(finalVol, 15, "monitor volume must stay at exact target 15")
+    try expect(queries >= 2, "should have verified across multiple attempts")
+    try expectEqual(settledValue, nil)
+}
+
+runTest("执行中再按键：打断旧校验等待并等待新一轮停手缓冲后只发最终值") {
     let lock = NSLock()
     var directWrites: [Int] = []
-    var queryCount = 0
+    var keySteps: [Int] = []
     let firstStarted = DispatchSemaphore(value: 0)
     let allowFirstFinish = DispatchSemaphore(value: 0)
     let settled = DispatchSemaphore(value: 0)
@@ -233,16 +285,15 @@ runTest("执行中到达新目标时打断等待并直接追最新值") {
             }
         },
         queryVolume: {
-            lock.lock()
-            queryCount += 1
-            let latest = directWrites.last ?? 0
-            lock.unlock()
-            return (latest, 100)
+            lock.lock(); defer { lock.unlock() }
+            return (directWrites.last ?? 0, 100)
         },
-        stepByKeyEvent: { _ in },
+        stepByKeyEvent: { step in
+            lock.lock(); keySteps.append(step); lock.unlock()
+        },
         sleep: { Thread.sleep(forTimeInterval: $0) }
     )
-    let timing = VolumeSyncTiming(maxDebounceWait: 0.10, verifyWaitStep: 0.002, verifyWaitSteps: 3, fallbackSettleWait: 0.005)
+    let timing = VolumeSyncTiming(verifyAttempts: 3, verifyWaitStep: 0.002, verifyWaitStepsPerAttempt: 3, fallbackSettleWait: 0.005)
     let cbQueue = DispatchQueue(label: "test.cb.inflight")
     let queue = VolumeSyncQueue(backend: backend, timing: timing, workerQueue: DispatchQueue(label: "test.worker.inflight"), callbackQueue: cbQueue)
     queue.onSettled = { _ in settled.signal() }
@@ -250,7 +301,7 @@ runTest("执行中到达新目标时打断等待并直接追最新值") {
     cbQueue.sync { queue.enqueue(target: 20, debounce: 0) }
     try expect(firstStarted.wait(timeout: .now() + 1.0) == .success, "first write should start")
 
-    // 第一笔执行期间连发 3 个新值，应只保留最后的 45，且跳过 20 的中间校验
+    // 第一笔执行期间继续连按 3 次，应只等新一轮停手缓冲结束后发最终 45
     cbQueue.sync {
         queue.enqueue(target: 25, debounce: 0.05)
         queue.enqueue(target: 35, debounce: 0.05)
@@ -261,13 +312,13 @@ runTest("执行中到达新目标时打断等待并直接追最新值") {
     try expect(settled.wait(timeout: .now() + 1.0) == .success, "should settle after chasing latest")
     lock.lock()
     let writes = directWrites
-    let queries = queryCount
+    let steps = keySteps
     lock.unlock()
-    try expectEqual(writes, [20, 45], "in-flight burst should skip intermediate values")
-    try expectEqual(queries, 1, "should only verify once on final settled value")
+    try expectEqual(writes, [20, 45], "should skip intermediate values 25 and 35")
+    try expectEqual(steps, [], "should not trigger fallback for superseded write")
 }
 
-runTest("直写未生效时自动走 keyevent 回退并回传真实校准值") {
+runTest("多轮校验后直写仍未生效时自动走 keyevent 回退并回传真实校准值") {
     let lock = NSLock()
     var deviceVol = 10
     var keySteps: [Int] = []
@@ -276,7 +327,7 @@ runTest("直写未生效时自动走 keyevent 回退并回传真实校准值") {
 
     let backend = VolumeSyncBackend(
         setDirect: { _ in
-            // 模拟 VolDirect 未生效，deviceVol 保持不变
+            // 模拟 VolDirect 彻底未生效，deviceVol 保持不变
         },
         queryVolume: {
             lock.lock(); defer { lock.unlock() }
@@ -290,7 +341,7 @@ runTest("直写未生效时自动走 keyevent 回退并回传真实校准值") {
         },
         sleep: { Thread.sleep(forTimeInterval: $0) }
     )
-    let timing = VolumeSyncTiming(maxDebounceWait: 0.10, verifyWaitStep: 0.002, verifyWaitSteps: 2, fallbackSettleWait: 0.005)
+    let timing = VolumeSyncTiming(verifyAttempts: 2, verifyWaitStep: 0.002, verifyWaitStepsPerAttempt: 2, fallbackSettleWait: 0.005)
     let cbQueue = DispatchQueue(label: "test.cb.fallback")
     let queue = VolumeSyncQueue(backend: backend, timing: timing, workerQueue: DispatchQueue(label: "test.worker.fallback"), callbackQueue: cbQueue)
     queue.onSettled = { corrected in

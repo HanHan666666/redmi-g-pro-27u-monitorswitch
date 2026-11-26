@@ -132,7 +132,7 @@ struct SettingsView: View {
                     }
                     .controlSize(.small)
                 }
-                Text("若本地重新编译覆盖安装了应用，请在「系统设置 → 隐私与安全性 → 辅助功能」中移除旧项后重新勾选。")
+                Text("若本地重新编译覆盖安装了应用，请在「系统设置 → 隐私与安全性 → 辅助功能（设备控制和数据访问）」中点「−」移除旧项后重新添加。")
                     .font(.caption2)
                     .foregroundColor(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
