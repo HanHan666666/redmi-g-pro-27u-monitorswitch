@@ -1,6 +1,7 @@
 import Foundation
 
 // 零依赖 macOS Core 单元测试（兼容仅装 CommandLineTools 的环境，无需 Xcode/XCTest）
+setbuf(stdout, nil)
 
 private var totalTests = 0
 private var failedTests = 0
@@ -196,17 +197,17 @@ runTest("纯停手防抖：持续连按期间不发中间值，停手后一步�
         settled.signal()
     }
 
-    // 模拟 5 次持续连按（每次间隔 25ms，小于 70ms 防抖时间），期间应一次都不发
+    // 模拟 5 次持续连按（每次间隔 20ms，远小于 150ms 防抖窗口），期间应一次都不发
     for value in [9, 11, 13, 15, 20] {
-        cbQueue.sync { queue.enqueue(target: value, debounce: 0.07) }
-        Thread.sleep(forTimeInterval: 0.025)
+        cbQueue.sync { queue.enqueue(target: value, debounce: 0.15) }
+        Thread.sleep(forTimeInterval: 0.02)
     }
     lock.lock()
     let midBurstWrites = directWrites
     lock.unlock()
     try expectEqual(midBurstWrites, [], "should not send intermediate values while still tapping")
 
-    try expect(settled.wait(timeout: .now() + 1.0) == .success, "should settle after stop")
+    try expect(settled.wait(timeout: .now() + 1.5) == .success, "should settle after stop")
     lock.lock()
     let writes = directWrites
     let queries = queryCount
@@ -219,6 +220,7 @@ runTest("纯停手防抖：持续连按期间不发中间值，停手后一步�
 runTest("慢直写回归：app_process 延迟生效时不误触发 keyevent 导致音量二次叠加") {
     let lock = NSLock()
     var deviceVol = 3
+    var pendingDirectTarget: Int?
     var queryCount = 0
     var keySteps: [Int] = []
     let settled = DispatchSemaphore(value: 0)
@@ -226,14 +228,16 @@ runTest("慢直写回归：app_process 延迟生效时不误触发 keyevent 导�
 
     let backend = VolumeSyncBackend(
         setDirect: { target in
-            // 模拟设备端 app_process 异步执行：第 1 次校验时尚未生效，第 2 次校验时已到位
-            DispatchQueue.global().asyncAfter(deadline: .now() + 0.02) {
-                lock.lock(); deviceVol = target; lock.unlock()
-            }
+            lock.lock(); pendingDirectTarget = target; lock.unlock()
         },
         queryVolume: {
             lock.lock(); defer { lock.unlock() }
             queryCount += 1
+            // 确定性模拟设备端 app_process 异步延迟：第 1 次校验时尚未落地（仍为旧值 3），第 2 次校验时已生效
+            if queryCount >= 2, let landed = pendingDirectTarget {
+                deviceVol = landed
+                pendingDirectTarget = nil
+            }
             return (deviceVol, 100)
         },
         stepByKeyEvent: { step in
@@ -242,9 +246,9 @@ runTest("慢直写回归：app_process 延迟生效时不误触发 keyevent 导�
             deviceVol += step
             lock.unlock()
         },
-        sleep: { Thread.sleep(forTimeInterval: $0) }
+        sleep: { _ in }
     )
-    let timing = VolumeSyncTiming(verifyAttempts: 3, verifyWaitStep: 0.004, verifyWaitStepsPerAttempt: 3, fallbackSettleWait: 0.005)
+    let timing = VolumeSyncTiming(verifyAttempts: 3, verifyWaitStep: 0.001, verifyWaitStepsPerAttempt: 2, fallbackSettleWait: 0.001)
     let cbQueue = DispatchQueue(label: "test.cb.slowdirect")
     let queue = VolumeSyncQueue(backend: backend, timing: timing, workerQueue: DispatchQueue(label: "test.worker.slowdirect"), callbackQueue: cbQueue)
     queue.onSettled = { corrected in
@@ -261,7 +265,7 @@ runTest("慢直写回归：app_process 延迟生效时不误触发 keyevent 导�
     lock.unlock()
     try expectEqual(steps, [], "must NOT trigger keyevent fallback while VolDirect is still landing")
     try expectEqual(finalVol, 15, "monitor volume must stay at exact target 15")
-    try expect(queries >= 2, "should have verified across multiple attempts")
+    try expectEqual(queries, 2, "should verify twice before matching target")
     try expectEqual(settledValue, nil)
 }
 
