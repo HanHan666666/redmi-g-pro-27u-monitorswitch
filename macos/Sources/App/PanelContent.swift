@@ -5,10 +5,13 @@ import AppKit
 
 struct PanelContent: View {
     @ObservedObject var state: AppState
+    @Environment(\.colorScheme) private var colorScheme
     @State private var sliderValue: Double = 0
     @State private var dragging = false
     @State private var backlightSlider: Double = 1
     @State private var backlightDragging = false
+
+    private var isDark: Bool { colorScheme == .dark }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -29,10 +32,10 @@ struct PanelContent: View {
                                 Text(item.name)
                                 Spacer(minLength: 0)
                                 Image(systemName: "checkmark")
-                                    .font(.caption.weight(.semibold))
+                                    .font(.caption.weight(.bold))
                                     .opacity(selected ? 1 : 0)
                             }
-                            .font(.callout.weight(.medium))
+                            .font(.callout.weight(selected ? .semibold : .medium))
                             .padding(.horizontal, 12)
                             .frame(height: 42)
                         }
@@ -44,11 +47,15 @@ struct PanelContent: View {
             }
             Divider()
             VStack(spacing: 4) {
-                controlHeading("背光", value: state.online ? "\(Int(backlightSlider.rounded()))%" : "—")
-                HStack(spacing: 10) {
+                controlHeading(
+                    "背光",
+                    value: state.online ? "\(Int(backlightSlider.rounded()))%" : "—",
+                    online: state.online
+                )
+                HStack(spacing: 8) {
                     Image(systemName: backlightIcon)
-                        .foregroundColor(.secondary)
-                        .frame(width: 20)
+                        .foregroundStyle(Color.primary.opacity(state.online ? (isDark ? 0.88 : 0.72) : (isDark ? 0.42 : 0.35)))
+                        .frame(width: 24, height: 24)
                     Slider(value: $backlightSlider, in: 1...100) { editing in
                         backlightDragging = editing
                         if editing {
@@ -70,18 +77,21 @@ struct PanelContent: View {
                 }
             }
             VStack(spacing: 4) {
-                controlHeading("音量", value: state.online ? "\(Int(sliderValue.rounded()))" : "—")
-                HStack(spacing: 10) {
+                controlHeading(
+                    "音量",
+                    value: state.online ? (state.isMuted ? "静音" : "\(Int(sliderValue.rounded()))") : "—",
+                    online: state.online
+                )
+                HStack(spacing: 8) {
                     Button {
                         state.toggleMute()
                     } label: {
                         Image(systemName: volumeIcon)
-                            .foregroundColor(.secondary)
-                            .frame(width: 20, height: 20)
+                            .opacity(state.isMuted ? 0.72 : 1)
+                            .frame(width: 24, height: 24)
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(.borderless)
-                    .modifier(SubtleHoverFeedback(cornerRadius: 5))
+                    .buttonStyle(GhostButtonStyle(cornerRadius: 6))
                     .disabled(!state.online)
                     .accessibilityLabel("切换静音")
                     .help("切换静音")
@@ -111,29 +121,25 @@ struct PanelContent: View {
             HStack {
                 Button { state.openSettings() } label: {
                     Label("设置…", systemImage: "gearshape")
-                        .padding(.horizontal, 6)
-                        .frame(height: 24)
+                        .padding(.horizontal, 8)
+                        .frame(height: 26)
                 }
-                .modifier(SubtleHoverFeedback(cornerRadius: 6))
                 Spacer()
                 Button { state.refresh() } label: {
                     Image(systemName: "arrow.clockwise")
-                        .frame(width: 24, height: 24)
+                        .frame(width: 26, height: 26)
                 }
-                .modifier(SubtleHoverFeedback(cornerRadius: 6))
                 .accessibilityLabel("刷新连接状态")
                 .help("刷新连接状态")
                 Button { NSApplication.shared.terminate(nil) } label: {
                     Text("退出")
-                        .padding(.horizontal, 6)
-                        .frame(height: 24)
+                        .padding(.horizontal, 8)
+                        .frame(height: 26)
                 }
-                .modifier(SubtleHoverFeedback(cornerRadius: 6))
-                .padding(.leading, 4)
+                .padding(.leading, 2)
             }
-            .buttonStyle(.borderless)
-            .foregroundColor(.secondary)
-            .controlSize(.small)
+            .buttonStyle(GhostButtonStyle(cornerRadius: 6))
+            .font(.system(size: 12))
         }
         .padding(16)
         .frame(width: 340)
@@ -141,29 +147,63 @@ struct PanelContent: View {
 
     private var headerView: some View {
         HStack(spacing: 10) {
-            Image(systemName: "display")
-                .font(.system(size: 20))
-                .foregroundColor(.accentColor)
-                .frame(width: 36, height: 36)
-                .background(Color.accentColor.opacity(0.1), in: RoundedRectangle(cornerRadius: 9))
+            ZStack {
+                if state.online {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(Color.accentColor.gradient)
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .strokeBorder(Color.white.opacity(isDark ? 0.24 : 0.18), lineWidth: 1)
+                        }
+                        .shadow(color: Color.black.opacity(isDark ? 0.22 : 0.10), radius: 2.5, y: 1)
+                } else {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(Color.primary.opacity(isDark ? 0.14 : 0.08))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(isDark ? 0.16 : 0.10), lineWidth: 1)
+                        }
+                }
+                Image(systemName: "display")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(state.online ? Color.white : Color.primary.opacity(isDark ? 0.68 : 0.55))
+            }
+            .frame(width: 36, height: 36)
+
             VStack(alignment: .leading, spacing: 3) {
                 Text("Redmi G Pro 27U")
                     .font(.headline)
                 Text(statusDetail)
-                    .font(.caption)
-                    .foregroundColor(.secondary)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(Color.primary.opacity(isDark ? 0.72 : 0.60))
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .help(statusDetail)
             }
             Spacer(minLength: 4)
-            HStack(spacing: 4) {
+            HStack(spacing: 5) {
                 Circle()
-                    .fill(state.online ? Color.green : Color.secondary)
+                    .fill(state.online ? Color.green : Color.primary.opacity(isDark ? 0.42 : 0.35))
                     .frame(width: 6, height: 6)
                 Text(state.online ? "已连接" : "未连接")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(
+                        Color.primary.opacity(
+                            state.online
+                                ? (isDark ? 0.90 : 0.78)
+                                : (isDark ? 0.65 : 0.55)
+                        )
+                    )
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3.5)
+            .background {
+                Capsule()
+                    .fill(Color.primary.opacity(isDark ? 0.11 : 0.06))
+            }
+            .overlay {
+                Capsule()
+                    .strokeBorder(Color.primary.opacity(isDark ? 0.15 : 0.09), lineWidth: 0.5)
             }
             .fixedSize()
         }
@@ -178,13 +218,19 @@ struct PanelContent: View {
         return Config.deviceAddress ?? ""
     }
 
-    private func controlHeading(_ title: String, value: String) -> some View {
+    private func controlHeading(_ title: String, value: String, online: Bool) -> some View {
         HStack {
             Text(title).font(.subheadline.weight(.semibold))
             Spacer()
             Text(value)
                 .font(.callout.monospacedDigit())
-                .foregroundColor(.secondary)
+                .foregroundStyle(
+                    Color.primary.opacity(
+                        online
+                            ? (isDark ? 0.86 : 0.72)
+                            : (isDark ? 0.45 : 0.40)
+                    )
+                )
         }
     }
 
@@ -201,20 +247,46 @@ struct PanelContent: View {
     }
 }
 
-/// 只调整背景明暗；不缩放控件，且遵循禁用状态与系统的减少动态效果设置。
-private struct SubtleHoverFeedback: ViewModifier {
+/// 轻量交互按钮：在深色半透明玻璃上保持清晰可读，悬停与按压仅调整明暗，不缩放控件。
+private struct GhostButtonStyle: ButtonStyle {
     let cornerRadius: CGFloat
+
+    func makeBody(configuration: Configuration) -> some View {
+        GhostButtonBody(configuration: configuration, cornerRadius: cornerRadius)
+    }
+}
+
+private struct GhostButtonBody: View {
+    let configuration: ButtonStyle.Configuration
+    let cornerRadius: CGFloat
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovering = false
 
-    func body(content: Content) -> some View {
-        content
+    private var isDark: Bool { colorScheme == .dark }
+
+    private var foregroundOpacity: Double {
+        if !isEnabled { return isDark ? 0.38 : 0.32 }
+        if isHovering || configuration.isPressed { return 1.0 }
+        return isDark ? 0.86 : 0.74
+    }
+
+    private var backgroundOpacity: Double {
+        guard isEnabled else { return 0 }
+        if configuration.isPressed { return isDark ? 0.20 : 0.13 }
+        if isHovering { return isDark ? 0.14 : 0.08 }
+        return 0
+    }
+
+    var body: some View {
+        configuration.label
+            .foregroundStyle(Color.primary.opacity(foregroundOpacity))
             .background {
-                RoundedRectangle(cornerRadius: cornerRadius)
-                    .fill(Color.primary.opacity(isEnabled && isHovering ? 0.055 : 0))
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(Color.primary.opacity(backgroundOpacity))
             }
-            .contentShape(RoundedRectangle(cornerRadius: cornerRadius))
+            .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .onHover { isHovering = $0 && isEnabled }
             .onChange(of: isEnabled) { enabled in
                 if !enabled { isHovering = false }
@@ -227,17 +299,72 @@ private struct SourceButtonStyle: ButtonStyle {
     let selected: Bool
 
     func makeBody(configuration: Configuration) -> some View {
+        SourceButtonBody(configuration: configuration, selected: selected)
+    }
+}
+
+private struct SourceButtonBody: View {
+    let configuration: ButtonStyle.Configuration
+    let selected: Bool
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isHovering = false
+
+    private var isDark: Bool { colorScheme == .dark }
+    private var activeHover: Bool { isEnabled && isHovering }
+
+    var body: some View {
         configuration.label
-            .foregroundColor(selected ? .accentColor : .primary)
-            .modifier(SubtleHoverFeedback(cornerRadius: 9))
+            .foregroundStyle(selected ? Color.white : Color.primary)
             .background {
-                RoundedRectangle(cornerRadius: 9)
-                    .fill(selected ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.045))
+                if selected {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(Color.accentColor.gradient)
+                        .overlay {
+                            if activeHover {
+                                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    .fill(Color.white.opacity(0.10))
+                            }
+                        }
+                } else {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(
+                            Color.primary.opacity(
+                                activeHover
+                                    ? (isDark ? 0.18 : 0.10)
+                                    : (isDark ? 0.10 : 0.055)
+                            )
+                        )
+                }
             }
             .overlay {
-                RoundedRectangle(cornerRadius: 9)
-                    .strokeBorder(selected ? Color.accentColor.opacity(0.3) : Color.primary.opacity(0.06))
+                if selected {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .strokeBorder(Color.white.opacity(isDark ? 0.26 : 0.18), lineWidth: 1)
+                } else {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .strokeBorder(
+                            Color.primary.opacity(
+                                activeHover
+                                    ? (isDark ? 0.22 : 0.14)
+                                    : (isDark ? 0.15 : 0.09)
+                            ),
+                            lineWidth: 1
+                        )
+                }
             }
-            .brightness(configuration.isPressed ? -0.05 : 0)
+            .shadow(
+                color: selected ? Color.black.opacity(isDark ? 0.24 : 0.12) : .clear,
+                radius: 3,
+                y: 1
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .brightness(configuration.isPressed ? -0.06 : 0)
+            .onHover { isHovering = $0 && isEnabled }
+            .onChange(of: isEnabled) { enabled in
+                if !enabled { isHovering = false }
+            }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: activeHover)
     }
 }

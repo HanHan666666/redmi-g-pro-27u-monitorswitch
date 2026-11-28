@@ -17,7 +17,10 @@ private final class HUDPanel: NSPanel {
 
 private struct VolumeHUDView: View {
     @ObservedObject var model: VolumeHUDModel
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var isDark: Bool { colorScheme == .dark }
 
     private var progress: CGFloat {
         guard model.maxVolume > 0 else { return 0 }
@@ -39,7 +42,7 @@ private struct VolumeHUDView: View {
                 Text("G Pro 27U")
                     .font(.system(size: 11, weight: .medium))
             }
-            .foregroundColor(.secondary)
+            .foregroundStyle(Color.primary.opacity(isDark ? 0.72 : 0.60))
             .padding(.top, 16)
 
             Spacer(minLength: 8)
@@ -58,7 +61,7 @@ private struct VolumeHUDView: View {
 
             ZStack(alignment: .leading) {
                 Capsule()
-                    .fill(Color.primary.opacity(0.16))
+                    .fill(Color.primary.opacity(isDark ? 0.22 : 0.16))
                     .frame(width: 142, height: 6)
                 Capsule()
                     .fill(model.isMuted ? Color.secondary.opacity(0.35) : Color.primary.opacity(0.88))
@@ -70,7 +73,7 @@ private struct VolumeHUDView: View {
         .frame(width: 184, height: 184)
         .overlay {
             RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
+                .strokeBorder(Color.primary.opacity(isDark ? 0.18 : 0.12), lineWidth: 1)
         }
     }
 }

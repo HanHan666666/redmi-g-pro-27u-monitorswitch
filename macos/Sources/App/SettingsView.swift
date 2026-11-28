@@ -37,9 +37,12 @@ final class SettingsPanelController: NSObject, NSWindowDelegate {
 
 struct SettingsView: View {
     @ObservedObject var state: AppState
+    @Environment(\.colorScheme) private var colorScheme
     @State var address: String
     let onSave: (String) -> Void
     @State private var invalid = false
+
+    private var isDark: Bool { colorScheme == .dark }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -139,10 +142,13 @@ struct SettingsView: View {
             }
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+            .background(
+                Color.orange.opacity(isDark ? 0.14 : 0.08),
+                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+            )
             .overlay {
-                RoundedRectangle(cornerRadius: 8)
-                    .strokeBorder(Color.orange.opacity(0.25))
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(Color.orange.opacity(isDark ? 0.34 : 0.25))
             }
         }
     }
