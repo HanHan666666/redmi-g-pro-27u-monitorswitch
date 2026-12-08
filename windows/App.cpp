@@ -1,31 +1,15 @@
 #include "pch.h"
-
 #include "App.h"
-
-#include "Config.h"
 #include "Log.h"
+#include "TrayIcon.h"
 
 using namespace winrt;
 using namespace winrt::Microsoft::UI::Dispatching;
 using namespace winrt::Microsoft::UI::Xaml;
+using namespace TrayProtocol;
 
-App::App()
+App::App(HWND tray) : m_tray(tray)
 {
-    Log::Line(L"App::App");
-
-
-
-    // 单实例：第二次启动只负责把已有实例的面板叫出来
-    m_instanceMutex = CreateMutexW(nullptr, TRUE, L"Local\\MonitorSwitch.Tray.SingleInstance");
-    if (m_instanceMutex != nullptr && GetLastError() == ERROR_ALREADY_EXISTS)
-    {
-        if (HWND existing = FindWindowW(kTrayWindowClass, nullptr))
-        {
-            PostMessageW(existing, kTrayShowPanelMessage, 0, 0);
-        }
-        m_secondaryInstance = true;
-    }
-
     UnhandledException([](IInspectable const&, UnhandledExceptionEventArgs const& args) {
         // 这段代码运行在 XAML 的异常处理路径上，任何一次失败的 ABI 调用都会
         // 直接带走整个进程，所以整体包一层 try/catch，只记录最必要的信息。
@@ -54,7 +38,7 @@ App::App()
                 raw->Release();
             }
 
-            // 托盘常驻程序宁可继续运行，也不要因为一次界面异常整体退出。
+            // 尽量让当前界面继续运行。托盘与设备控制由另一进程维护。
             args.Handled(true);
         }
         catch (...)
@@ -81,212 +65,121 @@ winrt::com_array<winrt::Microsoft::UI::Xaml::Markup::XmlnsDefinition> App::GetXm
 
 void App::OnLaunched(LaunchActivatedEventArgs const&)
 {
-    Log::Line(L"OnLaunched start");
+    WNDCLASSW wc{};
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpszClassName = L"MonitorSwitchUiMessages";
+    wc.lpfnWndProc = &App::MessageProc;
+    if (!RegisterClassW(&wc)) throw_last_error();
+    m_endpoint = CreateWindowExW(0, wc.lpszClassName, nullptr, 0, 0, 0, 0, 0,
+        HWND_MESSAGE, nullptr, wc.hInstance, nullptr);
+    if (!m_endpoint) throw_last_error();
+    SetWindowLongPtrW(m_endpoint, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
+    Resources().MergedDictionaries().Append(Controls::XamlControlsResources());
+    m_lifetime = DispatcherQueue::GetForCurrentThread().CreateTimer();
+    m_lifetime.Interval(std::chrono::milliseconds(500));
+    m_lifetime.Tick([this](auto const&, auto const&) { CheckLifetime(); });
+    if (!Request(Ready))
+    {
+        TerminateProcess(GetCurrentProcess(), ERROR_CANCELLED);
+        return;
+    }
+    m_lifetime.Start();
+}
+
+LRESULT App::Request(UINT message, LPARAM value)
+{
+    DWORD_PTR result{};
+    if (!SendMessageTimeoutW(m_tray, message, reinterpret_cast<WPARAM>(m_endpoint), value,
+        SMTO_ABORTIFHUNG, 1000, &result)) return 0;
+    return static_cast<LRESULT>(result);
+}
+
+LRESULT CALLBACK App::MessageProc(HWND hwnd, UINT message, WPARAM w, LPARAM l)
+{
+    auto self = reinterpret_cast<App*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    if (!self) return DefWindowProcW(hwnd, message, w, l);
+    if (message == WM_COPYDATA)
+    {
+        auto data = reinterpret_cast<COPYDATASTRUCT const*>(l);
+        if (reinterpret_cast<HWND>(w) != self->m_tray || !data || data->dwData != SnapshotId ||
+            data->cbData != sizeof(Snapshot) || !data->lpData) return FALSE;
+        memcpy(&self->m_state, data->lpData, sizeof(Snapshot));
+        if (!self->m_updateQueued) self->m_updateQueued = PostMessageW(hwnd, StateChanged, 0, 0) != FALSE;
+        return TRUE;
+    }
     try
     {
-        if (m_secondaryInstance)
+        if (message == Present)
         {
-            Application::Current().Exit();
-            return;
+            self->m_serial = static_cast<UINT_PTR>(l);
+            self->m_hiddenSince = 0;
+            self->Show(static_cast<View>(w));
+            return 0;
         }
-
-        m_state = std::make_shared<AppState>();
-        Log::Line(L"state created");
-
-        m_tray = std::make_unique<TrayIcon>();
-        m_tray->Install(
-            [this] {
-                EnsurePanel();
-                m_panel->TogglePanel();
-            },
-            [this](int command) { OnTrayCommand(command); });
-        Log::Line(L"tray installed");
-
-        m_state->AddChangeHandler([this] {
-            if (m_panel && m_panel->IsVisible())
-            {
-                m_panel->ApplyState();
-            }
-            UpdateTrayIcon();
-        });
-        UpdateTrayIcon();
-
-        auto dispatcher = DispatcherQueue::GetForCurrentThread();
-
-        m_pollTimer = dispatcher.CreateTimer();
-        m_pollTimer.Interval(std::chrono::seconds(10));
-        m_pollTimer.IsRepeating(true);
-        m_pollTimer.Tick([this](auto const&, auto const&) {
-            if (m_state)
-            {
-                m_state->Refresh();
-            }
-        });
-        m_pollTimer.Start();
-
-        m_state->Refresh();
-        Log::Line(L"polling started");
-
-        // 首次运行：弹设置面板
-        if (!Config::DeviceAddress())
+        if (message == StateChanged)
         {
-            m_firstRunTimer = dispatcher.CreateTimer();
-            m_firstRunTimer.Interval(std::chrono::milliseconds(800));
-            m_firstRunTimer.IsRepeating(false);
-            m_firstRunTimer.Tick([this](auto const&, auto const&) {
-                m_firstRunTimer.Stop();
-                OpenSettings();
+            self->m_updateQueued = false;
+            if (self->m_panel && self->m_panel->IsVisible()) self->m_panel->ApplyState();
+            return 0;
+        }
+    }
+    catch (hresult_error const& error) { Log::Line(L"WinUI window error: " + std::wstring(error.message())); }
+    return DefWindowProcW(hwnd, message, w, l);
+}
+
+void App::Show(View view)
+{
+    switch (view)
+    {
+    case View::Panel:
+    case View::TogglePanel:
+        if (!m_panel)
+        {
+            m_panel = std::make_unique<MainWindow>(m_state, [this](Command cmd, int value) {
+                PostMessageW(m_tray, UINT(cmd), reinterpret_cast<WPARAM>(m_endpoint), value);
             });
-            m_firstRunTimer.Start();
-            Log::Line(L"first run timer armed");
+            m_panel->SetTrayRectProvider([this](RECT& rect) { return TrayIcon::GetIconRect(m_tray, rect); });
+            m_panel->OnOpenSettings = [this] { Show(View::Settings); };
+            m_panel->OnExit = [this] { Request(UINT(Command::Exit)); };
+            Log::Line(L"panel created");
         }
-
-        Log::Line(L"OnLaunched done");
-        wchar_t debug[8]{};
-        if (GetEnvironmentVariableW(L"MONITORSWITCH_NO_AUTO_HIDE", debug, 8) > 0 && debug[0] == L'1')
-        {
-            EnsurePanel();
-        }
-    }
-    catch (winrt::hresult_error const& error)
-    {
-        Log::Line(L"OnLaunched hresult_error 0x" + std::to_wstring(static_cast<uint32_t>(error.code())) + L" " + std::wstring(error.message()));
-        throw;
-    }
-    catch (std::exception const&)
-    {
-        Log::Line(L"OnLaunched std::exception");
-        throw;
-    }
-    catch (...)
-    {
-        Log::Line(L"OnLaunched unknown exception");
-        throw;
-    }
-}
-
-void App::EnsureUiResources()
-{
-    if (m_uiResourcesReady) return;
-    // 仅在首次打开窗口时加载 Fluent 控件样式，纯托盘运行不需要控件资源。
-    Resources().MergedDictionaries().Append(winrt::Microsoft::UI::Xaml::Controls::XamlControlsResources());
-    m_uiResourcesReady = true;
-}
-
-void App::EnsurePanel()
-{
-    if (m_panel) return;
-    EnsureUiResources();
-    m_panel = std::make_unique<MainWindow>(m_state);
-    m_panel->SetTrayRectProvider([this](RECT& rect) { return m_tray != nullptr && m_tray->GetIconRect(rect); });
-    m_panel->OnOpenSettings = [this] { OpenSettings(); };
-    m_panel->OnExit = [this] { ExitApp(); };
-    Log::Line(L"panel created");
-}
-
-void App::OnTrayCommand(int command)
-{
-    switch (command)
-    {
-    case 1:
-        EnsurePanel();
-        m_panel->ShowPanel();
+        if (view == View::Panel) m_panel->ShowPanel();
+        else m_panel->TogglePanel();
         break;
-    case 2:
-        if (m_state)
-        {
-            m_state->Refresh();
-        }
-        break;
-    case 3:
-        OpenSettings();
-        break;
-    case 4:
-        ExitApp();
-        break;
-    default:
-        break;
-    }
-}
-
-void App::OpenSettings()
-{
-    Log::Line(L"OpenSettings");
-    try
-    {
-        EnsureUiResources();
+    case View::Settings:
         if (!m_settings)
         {
             m_settings = std::make_unique<SettingsWindow>();
-            m_settings->OnSaved = [this] {
-                if (m_state)
-                {
-                    m_state->Refresh();
-                }
-            };
-            Log::Line(L"settings window created");
+            m_settings->OnCaptureChanged = [this](bool enabled) { return Request(UINT(Command::SetCapture), enabled) != 0; };
+            m_settings->OnSaved = [this] { Request(UINT(Command::DeviceChanged)); };
         }
         m_settings->Show();
-        Log::Line(L"settings window shown");
-    }
-    catch (winrt::hresult_error const& error)
-    {
-        Log::Line(L"OpenSettings hresult_error 0x" + std::to_wstring(static_cast<uint32_t>(error.code())) + L" " + std::wstring(error.message()));
-    }
-    catch (...)
-    {
-        Log::Line(L"OpenSettings unknown exception");
+        break;
+    case View::Hud:
+    case View::PreviewHud:
+        if (!m_hud) m_hud = std::make_unique<VolumeHud>();
+        if (view == View::PreviewHud)
+        {
+            m_hud->Show(37, 100, false);
+            Log::Line(L"volume HUD preview created");
+        }
+        else m_hud->Show(m_state.volume, m_state.maximum, m_state.muted);
+        break;
     }
 }
 
-void App::ExitApp()
+void App::CheckLifetime()
 {
-    if (m_pollTimer)
+    if (!m_serial || (m_panel && m_panel->IsVisible()) || (m_settings && m_settings->IsVisible()) ||
+        (m_hud && m_hud->IsVisible()))
     {
-        m_pollTimer.Stop();
-    }
-    if (m_firstRunTimer)
-    {
-        m_firstRunTimer.Stop();
-    }
-    if (m_tray)
-    {
-        m_tray->Remove();
-    }
-    Application::Current().Exit();
-}
-
-void App::UpdateTrayIcon()
-{
-    if (!m_tray || !m_state)
-    {
+        m_hiddenSince = 0;
         return;
     }
-
-    auto address = Config::DeviceAddress().value_or(L"");
-    TrayVisualState state = TrayVisualState::NotConfigured;
-    std::wstring tooltip = L"MonitorSwitch · 未配置设备地址";
-
-    if (m_state->AdbMissing())
-    {
-        state = TrayVisualState::AdbMissing;
-        tooltip = L"MonitorSwitch · 未找到 adb，请安装 platform-tools";
-    }
-    else if (!m_state->Configured())
-    {
-        state = TrayVisualState::NotConfigured;
-        tooltip = L"MonitorSwitch · 未配置设备地址";
-    }
-    else if (m_state->Online())
-    {
-        state = TrayVisualState::Online;
-        tooltip = std::wstring(L"MonitorSwitch · 已连接 ") + address + L" · 当前: " + m_state->CurrentSourceName();
-    }
-    else
-    {
-        state = TrayVisualState::Offline;
-        tooltip = std::wstring(L"MonitorSwitch · 未连接 ") + address;
-    }
-
-    m_tray->SetVisualState(state, tooltip);
+    // Allow back-to-back presses and pending slider commits to reuse this UI.
+    auto now = GetTickCount64();
+    if (!m_hiddenSince) m_hiddenSince = now;
+    // Queue retirement behind any slider/device commands posted by this UI.
+    if (now - m_hiddenSince >= 1000)
+        PostMessageW(m_tray, Retire, reinterpret_cast<WPARAM>(m_endpoint), static_cast<LPARAM>(m_serial));
 }

@@ -106,7 +106,9 @@ bool TrayIcon::Install(std::function<void()> onActivate, std::function<void(int)
 
     UpdateTheme();
     UpdateIcon();
-    return m_installed;
+    // Explorer may still be starting at logon. Keep our message window
+    // alive for TaskbarCreated and retry registration on the next refresh.
+    return true;
 }
 
 void TrayIcon::Remove()
@@ -134,21 +136,21 @@ void TrayIcon::Remove()
 
 void TrayIcon::SetVisualState(TrayVisualState state, std::wstring const& tooltip)
 {
-    if (m_state == state && m_tooltip == tooltip) return;
+    if (m_installed && m_state == state && m_tooltip == tooltip) return;
     m_state = state;
     m_tooltip = tooltip;
     UpdateIcon();
 }
 
-bool TrayIcon::GetIconRect(RECT& rect) const
+bool TrayIcon::GetIconRect(HWND window, RECT& rect)
 {
-    if (m_window == nullptr || !m_installed)
+    if (window == nullptr)
     {
         return false;
     }
     NOTIFYICONIDENTIFIER identifier{};
     identifier.cbSize = sizeof(identifier);
-    identifier.hWnd = m_window;
+    identifier.hWnd = window;
     identifier.uID = kTrayIconId;
     return SUCCEEDED(Shell_NotifyIconGetRect(&identifier, &rect)) ? TRUE : FALSE;
 }

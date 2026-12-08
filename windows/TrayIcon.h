@@ -33,7 +33,8 @@ public:
     bool Install(std::function<void()> onActivate, std::function<void(int)> onCommand);
     void Remove();
     void SetVisualState(TrayVisualState state, std::wstring const& tooltip);
-    bool GetIconRect(RECT& rect) const;
+    HWND Window() const { return m_window; }
+    static bool GetIconRect(HWND window, RECT& rect);
 
 private:
     static LRESULT CALLBACK WndProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam);

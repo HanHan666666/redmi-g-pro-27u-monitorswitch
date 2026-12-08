@@ -53,7 +53,11 @@ void SettingsWindow::BuildUi()
     m_root.Padding(Thickness{ 24, 24, 24, 24 });
     auto content = StackPanel();
     content.Spacing(20);
-    m_root.Children().Append(content);
+    ScrollViewer scroll;
+    scroll.HorizontalScrollBarVisibility(ScrollBarVisibility::Disabled);
+    scroll.VerticalScrollBarVisibility(ScrollBarVisibility::Auto);
+    scroll.Content(content);
+    m_root.Children().Append(scroll);
 
     auto heading = StackPanel();
     heading.Spacing(8);
@@ -121,6 +125,26 @@ void SettingsWindow::BuildUi()
     m_startupError.IsOpen(false);
     startupSection.Children().Append(m_startupError);
     content.Children().Append(startupSection);
+
+    auto volumeKeysSection = StackPanel();
+    volumeKeysSection.Spacing(8);
+    m_volumeKeySwitch = ToggleSwitch();
+    m_volumeKeySwitch.Header(box_value(L"接管键盘音量键"));
+    Automation::AutomationProperties::SetName(m_volumeKeySwitch, L"接管键盘音量键");
+    m_volumeKeySwitch.Toggled([this](auto const&, auto const&) { ChangeVolumeKeys(); });
+    volumeKeysSection.Children().Append(m_volumeKeySwitch);
+    TextBlock volumeKeysHint;
+    volumeKeysHint.Text(L"在线时用音量±和静音键控制显示器，离线时控制系统。按住 Alt 可临时调节系统音量；慢按 ±1，连按或长按加速至 ±2 / ±5。切换立即生效。");
+    volumeKeysHint.FontSize(12);
+    volumeKeysHint.TextWrapping(TextWrapping::Wrap);
+    volumeKeysHint.Foreground(Application::Current().Resources().Lookup(box_value(L"TextFillColorSecondaryBrush")).as<Brush>());
+    volumeKeysSection.Children().Append(volumeKeysHint);
+    m_volumeKeyError = InfoBar();
+    m_volumeKeyError.Severity(InfoBarSeverity::Error);
+    m_volumeKeyError.IsClosable(false);
+    m_volumeKeyError.IsOpen(false);
+    volumeKeysSection.Children().Append(m_volumeKeyError);
+    content.Children().Append(volumeKeysSection);
 
     auto buttons = StackPanel();
     buttons.Orientation(Orientation::Horizontal);
@@ -216,6 +240,7 @@ void SettingsWindow::ChangeStartup()
 void SettingsWindow::Show()
 {
     SyncStartupSwitch();
+    SyncVolumeKeySwitch();
     // 重复唤出时保留正在编辑的内容。
     if (!m_appWindow.IsVisible())
     {
@@ -244,6 +269,9 @@ void SettingsWindow::ResizeToContent()
     m_root.Measure({ widthDip, std::numeric_limits<float>::infinity() });
     double scale = static_cast<double>(GetDpiForWindow(m_hwnd)) / 96.0;
     auto height = std::max(300.0f, m_root.DesiredSize().Height);
+    MONITORINFO monitor{ sizeof(monitor) };
+    if (GetMonitorInfoW(MonitorFromWindow(m_hwnd, MONITOR_DEFAULTTONEAREST), &monitor))
+        height = std::min(height, static_cast<float>((monitor.rcWork.bottom - monitor.rcWork.top) / scale - 80));
     m_appWindow.ResizeClient({ static_cast<int>(std::ceil(widthDip * scale)), static_cast<int>(std::ceil(height * scale)) });
 }
 
@@ -257,4 +285,37 @@ void SettingsWindow::CenterOnScreen()
     int x = info.rcWork.left + (info.rcWork.right - info.rcWork.left - size.Width) / 2;
     int y = info.rcWork.top + (info.rcWork.bottom - info.rcWork.top - size.Height) / 2;
     m_appWindow.Move({ x, y });
+}
+
+void SettingsWindow::SyncVolumeKeySwitch()
+{
+    auto enabled = Config::CaptureVolumeKeys();
+    m_syncingVolumeKeys = true;
+    m_volumeKeySwitch.IsOn(enabled.value_or(false));
+    m_volumeKeySwitch.IsEnabled(enabled.has_value());
+    m_syncingVolumeKeys = false;
+    bool active = enabled && (!*enabled || (OnCaptureChanged && OnCaptureChanged(true)));
+    m_volumeKeyError.Message(enabled ? L"无法启用音量键监听，请关闭开关后重新开启。" : L"无法读取音量键设置，请检查权限后重新打开设置。");
+    m_volumeKeyError.IsOpen(!active);
+}
+
+void SettingsWindow::ChangeVolumeKeys()
+{
+    if (m_syncingVolumeKeys) return;
+    bool enabled = m_volumeKeySwitch.IsOn();
+    bool applied = OnCaptureChanged && OnCaptureChanged(enabled);
+    if (applied && Config::SetCaptureVolumeKeys(enabled))
+    {
+        m_volumeKeyError.IsOpen(false);
+    }
+    else
+    {
+        if (applied && OnCaptureChanged) OnCaptureChanged(!enabled);
+        m_syncingVolumeKeys = true;
+        m_volumeKeySwitch.IsOn(!enabled);
+        m_syncingVolumeKeys = false;
+        m_volumeKeyError.Message(L"无法保存设置或启用音量键监听，请稍后重试。");
+        m_volumeKeyError.IsOpen(true);
+    }
+    ResizeToContent();
 }

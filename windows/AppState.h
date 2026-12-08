@@ -8,14 +8,19 @@
 #include <string>
 #include <vector>
 
-#include <winrt/Microsoft.UI.Dispatching.h>
+#include "TrayProtocol.h"
+#include "VolumeKeyPolicy.h"
+#include "VolumeSyncQueue.h"
 
-// 应用状态 + 设备操作。约定：所有成员读写都发生在 UI 线程；
-// 后台线程只使用传入的快照，结果通过 DispatcherQueue 回到 UI 线程再落状态。
+// 应用状态 + 设备操作。约定：所有状态变更都发生在托盘线程；
+// 后台线程只使用传入的快照，结果通过消息队列回到托盘线程再落状态。
 class AppState : public std::enable_shared_from_this<AppState>
 {
 public:
-    AppState();
+    using Dispatch = std::function<void(std::function<void()>)>;
+    explicit AppState(Dispatch dispatch);
+    TrayProtocol::Snapshot Snapshot() const;
+    void CancelDrags();
     ~AppState();
 
     AppState(AppState const&) = delete;
@@ -30,9 +35,15 @@ public:
     double Volume() const { return m_volume; }
     double VolumeMax() const { return m_volumeMax; }
     double Backlight() const { return m_backlight; }
+    bool Muted() const { return m_muted; }
+    bool CanCaptureVolumeKeys() const { return m_online && m_lastKnownVolume >= 0; }
     std::wstring CurrentSourceName() const;
 
-    void Refresh();
+    void Refresh(bool fromTimer = false);
+    void DeviceChanged();
+    void HandleVolumeKey(VolumeKeyAction action);
+    void ResetVolumeAcceleration() { m_volumeAccelerator.Reset(); }
+    std::function<void()> OnVolumeKeyFeedback;
     void SwitchSource(int sourceId);
 
     void BeginVolumeDrag();
@@ -45,11 +56,12 @@ public:
 
 private:
     void Post(std::function<void()> callback);
-    void PollOnce(bool needDeploy);
-    void ApplyVolume(int target);
+    void PollOnce(bool needDeploy, uint64_t volumeRevision);
+    void ApplyVolume(int target, std::chrono::milliseconds debounce = {});
+    void EnqueueVolume(int target, std::chrono::milliseconds debounce);
     void Notify();
 
-    winrt::Microsoft::UI::Dispatching::DispatcherQueue m_dispatcher{ nullptr };
+    Dispatch m_dispatch;
     std::vector<std::function<void()>> m_handlers;
 
     bool m_online{ false };
@@ -65,6 +77,11 @@ private:
     bool m_draggingVolume{ false };
     bool m_draggingBacklight{ false };
     bool m_jarReady{ false };
+    bool m_muted{ false };
+    int m_restoreVolume{ 1 };
+    uint64_t m_volumeRevision{ 0 };
+    VolumeStepAccelerator m_volumeAccelerator;
+    std::unique_ptr<VolumeSyncQueue> m_volumeQueue;
 
     std::chrono::steady_clock::time_point m_volumeHoldUntil{};
     std::chrono::steady_clock::time_point m_backlightHoldUntil{};

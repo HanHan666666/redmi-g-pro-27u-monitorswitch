@@ -91,7 +91,8 @@ namespace
     }
 }
 
-MainWindow::MainWindow(std::shared_ptr<AppState> state) : m_state(std::move(state))
+MainWindow::MainWindow(TrayProtocol::Snapshot const& state, SendCommand send)
+    : m_state(state), m_send(std::move(send))
 {
     Log::Line(L"MainWindow: begin");
     m_dark = !Ui::SystemUsesLightTheme();
@@ -113,7 +114,6 @@ MainWindow::MainWindow(std::shared_ptr<AppState> state) : m_state(std::move(stat
     ApplyState();
     ResizeToFitContent();
     Log::Line(L"MainWindow: ready");
-    if (DebugNoAutoHide()) ShowPanel();
 }
 
 MainWindow::~MainWindow()
@@ -276,10 +276,7 @@ void MainWindow::BuildUi()
 
     auto refreshButton = CreateSmallButton(L"刷新");
     refreshButton.Click([this](auto const&, auto const&) {
-        if (m_state)
-        {
-            m_state->Refresh();
-        }
+        m_send(TrayProtocol::Command::Refresh, 0);
     });
     Grid::SetColumn(refreshButton, 1);
     footer.Children().Append(refreshButton);
@@ -337,7 +334,7 @@ void MainWindow::BuildSourceCards()
         button.Content(icon);
         int sourceId = item.id;
         button.Click([this, sourceId](auto const&, auto const&) {
-            if (m_state) m_state->SwitchSource(sourceId);
+            m_send(TrayProtocol::Command::SwitchSource, sourceId);
             UpdateSourceCards();
         });
         tile.Children().Append(button);
@@ -442,10 +439,7 @@ Grid MainWindow::BuildVolumeRow()
     ToolTipService::SetToolTip(m_muteButton, box_value(L"静音"));
     Automation::AutomationProperties::SetName(m_muteButton, L"静音或取消静音");
     m_muteButton.Click([this](auto const&, auto const&) {
-        if (m_state)
-        {
-            m_state->ToggleMute();
-        }
+        m_send(TrayProtocol::Command::ToggleMute, 0);
     });
     row.Children().Append(m_muteButton);
 
@@ -498,10 +492,7 @@ void MainWindow::WireSliders()
                 thumb.DragStarted([this](auto const&, auto const&) {
                     m_backlightDragging = true;
                     StopCommit(false);
-                    if (m_state)
-                    {
-                        m_state->BeginBacklightDrag();
-                    }
+                    m_send(TrayProtocol::Command::BeginBacklightDrag, 0);
                 });
                 thumb.DragCompleted([this](auto const&, auto const&) {
                     m_backlightDragging = false;
@@ -534,10 +525,7 @@ void MainWindow::WireSliders()
                 thumb.DragStarted([this](auto const&, auto const&) {
                     m_volumeDragging = true;
                     StopCommit(true);
-                    if (m_state)
-                    {
-                        m_state->BeginVolumeDrag();
-                    }
+                    m_send(TrayProtocol::Command::BeginVolumeDrag, 0);
                 });
                 thumb.DragCompleted([this](auto const&, auto const&) {
                     m_volumeDragging = false;
@@ -592,18 +580,14 @@ void MainWindow::OpenSettings()
 
 void MainWindow::ApplyState()
 {
-    if (!m_state)
-    {
-        return;
-    }
 
     UpdateStatusRow();
     UpdateSourceCards();
 
-    bool online = m_state->Online();
+    bool online = m_state.online;
     if (m_backlightSlider)
     {
-        m_backlightSlider.IsEnabled(online && m_state->Backlight() > 0);
+        m_backlightSlider.IsEnabled(online && m_state.backlight > 0);
     }
     if (m_volumeSlider)
     {
@@ -626,13 +610,13 @@ void MainWindow::ApplyState()
 
 void MainWindow::UpdateStatusRow()
 {
-    if (!m_statusText || !m_state)
+    if (!m_statusText)
     {
         return;
     }
 
     auto address = Config::DeviceAddress();
-    if (m_state->AdbMissing())
+    if (m_state.adbMissing)
     {
         m_statusText.Text(L"未找到 adb，请安装 platform-tools");
         m_statusText.Foreground(Ui::Brush(m_palette.PrimaryText));
@@ -645,7 +629,7 @@ void MainWindow::UpdateStatusRow()
             m_configureButton.Visibility(Visibility::Collapsed);
         }
     }
-    else if (!m_state->Configured())
+    else if (!m_state.configured)
     {
         m_statusText.Text(L"未配置设备地址");
         m_statusText.Foreground(Ui::Brush(m_palette.PrimaryText));
@@ -660,14 +644,14 @@ void MainWindow::UpdateStatusRow()
     }
     else
     {
-        std::wstring text = m_state->Online()
-            ? std::wstring(L"已连接 ") + address.value_or(L"") + L" · 当前: " + m_state->CurrentSourceName()
+        std::wstring text = m_state.online
+            ? std::wstring(L"已连接 ") + address.value_or(L"") + L" · 当前: " + SourceName(m_state.source)
             : std::wstring(L"未连接 ") + address.value_or(L"");
         m_statusText.Text(hstring(text));
-        m_statusText.Foreground(Ui::Brush(m_state->Online() ? m_palette.PrimaryText : m_palette.Offline));
+        m_statusText.Foreground(Ui::Brush(m_state.online ? m_palette.PrimaryText : m_palette.Offline));
         if (m_statusDot)
         {
-            m_statusDot.Fill(Ui::Brush(m_state->Online() ? m_palette.Online : m_palette.Offline));
+            m_statusDot.Fill(Ui::Brush(m_state.online ? m_palette.Online : m_palette.Offline));
         }
         if (m_configureButton)
         {
@@ -678,41 +662,33 @@ void MainWindow::UpdateStatusRow()
 
 void MainWindow::UpdateSourceCards()
 {
-    if (!m_state)
-    {
-        return;
-    }
-    auto current = m_state->CurrentSource();
+    auto current = m_state.source;
     for (auto const& card : m_cards)
     {
-        bool selected = current && *current == card.id;
+        bool selected = current == card.id;
         card.button.IsChecked(selected);
-        card.button.IsEnabled(m_state->Online());
+        card.button.IsEnabled(m_state.online);
     }
 }
 
 void MainWindow::UpdateVolumeGlyph()
 {
-    if (!m_volumeIcon || !m_state)
+    if (!m_volumeIcon)
     {
         return;
     }
-    m_volumeIcon.Glyph(m_state->Volume() <= 0 ? L"\uE74F" : L"\uE767");
+    m_volumeIcon.Glyph(m_state.muted || m_state.volume <= 0 ? L"\uE74F" : L"\uE767");
 }
 
 void MainWindow::SyncSliders()
 {
-    if (!m_state)
-    {
-        return;
-    }
 
     if (m_backlightSlider)
     {
         if (!m_backlightDragging)
         {
             m_syncingBacklight = true;
-            m_backlightSlider.Value(m_state->Backlight());
+            m_backlightSlider.Value(m_state.backlight);
             m_syncingBacklight = false;
         }
         if (m_backlightValue)
@@ -726,12 +702,12 @@ void MainWindow::SyncSliders()
         if (!m_volumeDragging)
         {
             m_syncingVolume = true;
-            double maximum = std::max(1.0, m_state->VolumeMax());
+            double maximum = std::max(1, m_state.maximum);
             if (std::abs(m_volumeSlider.Maximum() - maximum) > 0.5)
             {
                 m_volumeSlider.Maximum(maximum);
             }
-            m_volumeSlider.Value(m_state->Volume());
+            m_volumeSlider.Value(m_state.volume);
             m_syncingVolume = false;
         }
         if (m_volumeValue)
@@ -775,20 +751,20 @@ void MainWindow::StopCommit(bool volume)
 
 void MainWindow::CommitVolume()
 {
-    if (!m_state || !m_volumeSlider || m_syncingVolume)
+    if (!m_volumeSlider || m_syncingVolume)
     {
         return;
     }
-    m_state->SetVolume(static_cast<int>(std::lround(m_volumeSlider.Value())));
+    m_send(TrayProtocol::Command::SetVolume, static_cast<int>(std::lround(m_volumeSlider.Value())));
 }
 
 void MainWindow::CommitBacklight()
 {
-    if (!m_state || !m_backlightSlider || m_syncingBacklight)
+    if (!m_backlightSlider || m_syncingBacklight)
     {
         return;
     }
-    m_state->SetBacklight(static_cast<int>(std::lround(m_backlightSlider.Value())));
+    m_send(TrayProtocol::Command::SetBacklight, static_cast<int>(std::lround(m_backlightSlider.Value())));
 }
 
 double MainWindow::ScaleFactor() const
@@ -887,7 +863,7 @@ void MainWindow::PositionPanel()
 
 bool MainWindow::IsVisible() const
 {
-    return m_appWindow && m_appWindow.IsVisible();
+    return IsWindowVisible(m_hwnd) != FALSE;
 }
 
 void MainWindow::ShowPanel()

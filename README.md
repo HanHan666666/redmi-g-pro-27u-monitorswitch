@@ -29,6 +29,7 @@ macOS 与 Windows 两端功能对齐：
 - 🖥 一键切换信号源：DP / HDMI 1 / HDMI 2 / USB-C，当前源实时打勾
 - 🔆 背光拖动条（1–100）——寄存器直写 `g_disp__disp_back_light` + `PIC_MODE_CHANGED` 广播刷新 + settings 记账，松手即时生效（与 Mimonitor_Toolbox 同款三步）
 - 🔊 音量拖动条（0–100）+ 静音按钮——**一步到位**：自研 `VolDirectTool` 经 TvService 以 system 身份直调 `AudioManager.setStreamVolume`（与小爱同学同一条生效路径），瞬时生效；异常时自动回退 keyevent 步进
+- ⌨️ 可选接管键盘音量键：在线时控制显示器、离线时回退系统，支持连按 / 长按加速与音量浮层；macOS 用 Option、Windows 用 Alt 临时调节系统音量
 - ● 连接状态轮询（10s）+ 自动重连，掉线时图标变为划线显示器
 - 首次连接自动向显示器部署内嵌的 `MtkDirectTool.jar`（5KB，MIT）并读寄存器校准真实背光
 - 首次运行设置设备地址，配置不写死

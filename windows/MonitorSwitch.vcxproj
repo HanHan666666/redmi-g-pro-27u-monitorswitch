@@ -22,6 +22,8 @@
     <AppxPackage>false</AppxPackage>
     <WindowsPackageType>None</WindowsPackageType>
     <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <!-- Only the UI process activates app-local WinRT classes. -->
+    <WindowsAppSdkUndockedRegFreeWinRTInitialize>false</WindowsAppSdkUndockedRegFreeWinRTInitialize>
     <!-- C++ 工程没有 TargetFrameworkMoniker，显式给出 NuGet 的 native 目标，
          否则 NuGet 的旧式 ResolveNuGetPackageAssets 任务会因找不到目标框架而报错 -->
     <NuGetTargetMoniker>native,Version=v0.0</NuGetTargetMoniker>
@@ -78,6 +80,7 @@
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
+      <DelayLoadDLLs>dbghelp.dll;%(DelayLoadDLLs)</DelayLoadDLLs>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <AdditionalDependencies>windowsapp.lib;gdi32.lib;gdiplus.lib;dwmapi.lib;shell32.lib;shlwapi.lib;advapi32.lib;user32.lib;comctl32.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
@@ -115,6 +118,10 @@
     <ClInclude Include="PanelPlacement.h" />
     <ClInclude Include="SettingsWindow.h" />
     <ClInclude Include="Startup.h" />
+    <ClInclude Include="VolumeKeyPolicy.h" />
+    <ClInclude Include="VolumeKeys.h" />
+    <ClInclude Include="VolumeSyncQueue.h" />
+    <ClInclude Include="VolumeHud.h" />
     <ClInclude Include="Adb.h" />
     <ClInclude Include="AppState.h" />
     <ClInclude Include="Config.h" />
@@ -122,6 +129,7 @@
     <ClInclude Include="Device.h" />
     <ClInclude Include="Log.h" />
     <ClInclude Include="TrayIcon.h" />
+    <ClInclude Include="TrayProtocol.h" />
     <ClInclude Include="UiTheme.h" />
     <ClInclude Include="Util.h" />
   </ItemGroup>
@@ -131,9 +139,13 @@
       <PrecompiledHeader>Create</PrecompiledHeader>
     </ClCompile>
     <ClCompile Include="main.cpp" />
+    <ClCompile Include="TrayHost.cpp" />
     <ClCompile Include="App.cpp" />
     <ClCompile Include="MainWindow.cpp" />
     <ClCompile Include="SettingsWindow.cpp" />
+    <ClCompile Include="VolumeHud.cpp" />
+    <ClCompile Include="VolumeKeys.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="VolumeSyncQueue.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="Startup.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>

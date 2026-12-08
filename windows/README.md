@@ -14,6 +14,7 @@ Redmi 显示器 G Pro 27U 的 Windows 托盘控制工具：切换信号源（DP 
 | 背光 1–100（寄存器 → 广播 → 记账） | ✅ | ✅ |
 | 音量 0–100（VolDirectTool 直写 + keyevent 回退） | ✅ | ✅ |
 | 静音 | ✅ | ✅ |
+| 接管键盘音量键 | 设置中开启 | ✅ 离线回退系统、Alt 临时调系统、连按加速和音量浮层 |
 | 10s 轮询 + 自动重连 | ✅ | ✅ |
 | 首次连接部署 jar + 读寄存器校准背光 | ✅ | ✅ |
 | ADB 地址设置（自动补 `:5555`） | ✅ | ✅ |
@@ -59,7 +60,7 @@ cd windows
 
 ## 自动打包与发布
 
-`.github/workflows/release-windows.yml` 在推送 `main`、Windows 相关 PR、手动运行时自动构建并上传安装包。非标签构建的包版本带 `-dev.<run number>`。流程会实际测试安装、覆盖安装、WinUI 面板启动与卸载。
+`.github/workflows/release-windows.yml` 在推送 `main`、Windows 相关 PR、手动运行时自动构建并上传安装包。非标签构建的包版本带 `-dev.<run number>`。流程会实际测试安装、覆盖安装与卸载，并检查面板、设置与音量浮层全部关闭后 WinUI 进程是否退出、托盘的私有工作集是否低于 10 MiB。
 
 发布 Windows 版本时推送标签：
 
@@ -84,17 +85,23 @@ python tools\make_icon.py      # 生成 Assets\AppIcon.ico（仓库已包含，�
 4. 左键托盘图标开/合面板；右键托盘图标有快捷菜单
 5. 需要开机自启时，打开「设置」并开启「开机自启」；开关立即生效，与「保存地址」相互独立。关闭开关即可移除启动项
 
+6. 在「设置」开启「接管键盘音量键」，音量±和静音键即可控制在线显示器；默认关闭，立即生效并保存。按住 Alt 可临时调节系统音量，Ctrl / Shift 组合键也保留给系统。显示器离线或音量尚未读回时，按键交给系统处理
+7. 慢按每次 ±1，连按 / 长按自动加速到 ±2 / ±5；停手 350ms 后合并下发最终音量。静音通过同一写入队列设为 0，再次按静音键恢复之前的音量
+
 ## 实现说明
 
 - **Adb.cpp**：`CreateProcessW` + `CREATE_NO_WINDOW` + stdout/stderr 双管道并发读取（避免 64KB 管道写满死锁）+ 超时强杀；所有设备 I/O 用互斥量串行化，等价于 macOS 版的串行 `DispatchQueue`。`tvServiceRun` 保留 `${IFS}` 字面量编码约定。
 - **Device.cpp**：Mtk（寄存器背光）与 VolDirect（音量直写）通道与 macOS 版逐条对齐；jar 从 exe 同目录（或 `Assets\` 子目录）push 到设备。
-- **AppState.cpp**：状态只由 UI 线程读写；后台线程只拿快照，结果经 `DispatcherQueue` 回投。音量/背光的 hold 时间窗在松手后短时间内忽略轮询回写，防止滑块被设备旧值拉回。
+- **AppState.cpp** 在托盘线程管理设备状态。后台 ADB 工作通过 Win32 消息队列回传结果。调节音量或背光后暂时忽略设备返回的旧值，避免滑块跳回。
 - **TrayIcon.cpp**：`Shell_NotifyIcon` + 隐藏消息窗口；图标用 GDI+ 以 32bpp ARGB 绘制（display / display-slash / ? / !），响应 `TaskbarCreated` 与主题切换。
 - **MainWindow**：`OverlappedPresenter` 去边框/标题栏、置顶、不进 Alt+Tab；Win11 用 `DWMWA_WINDOW_CORNER_PREFERENCE` 圆角，Win10 用 `SetWindowRgn` 兜底；面板位置由 `Shell_NotifyIconGetRect` 计算，点击别处（窗口失活）自动收起。
 - **App**：纯 C++ 界面通过 `IXamlMetadataProvider` 转交 WinUI 控件元数据，并合并 `XamlControlsResources`，使用系统 Fluent 控件模板。
 - **SettingsWindow**：原生 WinUI 3 `TextBox` + `InfoBar` + 强调按钮，支持选择、复制粘贴、输入法、回车保存 / Esc 取消；校验 IPv4 地址和端口，保存失败时就地提示。
+- **VolumeKeys / VolumeKeyPolicy**：专用消息线程通过 `WH_KEYBOARD_LL` 拦截音量±和静音键，钩子中只分类并投递动作；其他按键全部放行。纯状态机配对按下/松开，防止在线状态或修饰键变化时路由混乱，长按静音只触发一次。
+- **VolumeSyncQueue**：滑块、音量键和静音共用单个写入线程；350ms 尾次合并、三轮延迟校验后才回退 keyevent，旧目标的校验可中断，旧结果不会覆盖新目标。
+- **VolumeHud**：首次调节音量时才创建的 WinUI 3 浮层，标明正在控制的显示器，采用原生 Slider、系统强调色、Fluent 音量图标和 DWM 圆角阴影。独立 Base Acrylic 控制器保持不抢焦点时的亚克力材质；关闭透明效果或高对比度模式由系统回退。浮层位于当前屏幕底部，不激活、不拦截鼠标，1.4 秒后隐藏。
 - **Startup**：原生 `ToggleSwitch` 管理当前用户 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 中的 `MonitorSwitch` 启动项，路径带引号；读取失败时禁用开关，写入失败时恢复原状态。安装升级保留启动偏好，卸载仅移除指向当前安装目录的启动项。
 - **布局**：托盘面板采用快捷设置式信号源磁贴；背光与音量滑块对齐，左侧扬声器按钮用于静音。窗口按客户区测量和缩放，避免底栏被非客户区边框裁切。
 - **窗口边缘与位置**：整个面板使用客户区绘制，Windows 11 的圆角和阴影由 DWM 统一处理。打开时按托盘所在屏幕的任务栏边缘定位，并固定本次显示的锚点；展开或收起隐藏图标抽屉、轮询刷新、操作滑块都不会让面板跟随图标跳动。
 - **背景材质**：面板与设置窗口使用系统 `DesktopAcrylicBackdrop`；内容背景透明，保留系统亚克力的模糊、透色和噪点，面板底栏仅增加轻微分层。材质深浅与关闭透明效果时的纯色回退由系统管理。
-- **常驻开销**：仅在首次打开窗口时加载 Fluent 样式和面板，纯托盘启动不创建界面；隐藏时不刷新界面布局，重新打开时同步设备状态。托盘状态和提示未变化时不重复绘制图标。首次使用界面后，WinUI 框架和图形缓存仍会驻留。
+- **常驻开销**：托盘、轮询和键盘监听在 Win32 消息循环中运行。打开面板、设置或音量提示时，托盘按需启动 WinUI 界面进程。所有窗口隐藏约 1–2 秒后，托盘回收该进程，释放 XAML、亚克力与图形资源。设备命令和轮询继续由托盘进程处理。

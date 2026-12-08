@@ -15,16 +15,21 @@ namespace
     constexpr auto kVolumeHoldAfterApply = std::chrono::milliseconds(1200);
     constexpr auto kBacklightHoldAfterSet = std::chrono::milliseconds(1500);
 
-    void DebugLog(std::wstring const& text)
-    {
-        OutputDebugStringW(text.c_str());
-        OutputDebugStringW(L"\n");
-    }
 }
 
-AppState::AppState()
+AppState::AppState(Dispatch dispatch) : m_dispatch(std::move(dispatch)) {}
+
+TrayProtocol::Snapshot AppState::Snapshot() const
 {
-    m_dispatcher = winrt::Microsoft::UI::Dispatching::DispatcherQueue::GetForCurrentThread();
+    return { m_currentSource.value_or(-1), static_cast<int>(m_volume), static_cast<int>(m_volumeMax),
+        static_cast<int>(m_backlight), m_online, m_adbMissing, m_configured, m_muted };
+}
+
+void AppState::CancelDrags()
+{
+    if (m_draggingVolume) m_volumeHoldUntil = {};
+    if (m_draggingBacklight) m_backlightHoldUntil = {};
+    m_draggingVolume = m_draggingBacklight = false;
 }
 
 AppState::~AppState() = default;
@@ -39,29 +44,12 @@ void AppState::AddChangeHandler(std::function<void()> handler)
 
 std::wstring AppState::CurrentSourceName() const
 {
-    if (!m_currentSource)
-    {
-        return L"未知";
-    }
-    for (auto const& item : kSourceItems)
-    {
-        if (item.id == *m_currentSource)
-        {
-            return item.name;
-        }
-    }
-    return L"未知";
+    return SourceName(m_currentSource.value_or(-1));
 }
 
 void AppState::Post(std::function<void()> callback)
 {
-    auto dispatcher = m_dispatcher;
-    if (!dispatcher)
-    {
-        callback();
-        return;
-    }
-    dispatcher.TryEnqueue([callback = std::move(callback)]() { callback(); });
+    m_dispatch(std::move(callback));
 }
 
 void AppState::Notify()
@@ -72,18 +60,20 @@ void AppState::Notify()
     }
 }
 
-void AppState::Refresh()
+void AppState::Refresh(bool fromTimer)
 {
+    if (fromTimer && (m_draggingVolume || (m_volumeQueue && m_volumeQueue->Busy()))) return;
     // 轮询不重叠：设备忙时跳过这一次，避免排队堆积
     if (m_polling.exchange(true))
     {
         return;
     }
     bool needDeploy = !m_jarReady;
+    auto volumeRevision = m_volumeRevision;
     auto self = shared_from_this();
     try
     {
-        std::thread([self, needDeploy] { self->PollOnce(needDeploy); }).detach();
+        std::thread([self, needDeploy, volumeRevision] { self->PollOnce(needDeploy, volumeRevision); }).detach();
     }
     catch (...)
     {
@@ -91,7 +81,7 @@ void AppState::Refresh()
     }
 }
 
-void AppState::PollOnce(bool needDeploy)
+void AppState::PollOnce(bool needDeploy, uint64_t volumeRevision)
 {
     std::optional<std::wstring> address;
     bool adbFound = false;
@@ -137,11 +127,22 @@ void AppState::PollOnce(bool needDeploy)
     }
 
     auto self = shared_from_this();
-    Post([self, address, adbFound, online, source, volume, backlight, needDeploy] {
+    Post([self, address, adbFound, online, source, volume, backlight, needDeploy, volumeRevision] {
+        if (Config::DeviceAddress() != address)
+        {
+            self->m_polling = false;
+            self->Refresh();
+            return;
+        }
         auto now = std::chrono::steady_clock::now();
         self->m_configured = address.has_value();
         self->m_adbMissing = !adbFound;
         self->m_online = online;
+        if (!online)
+        {
+            self->m_volumeAccelerator.Reset();
+            if (self->m_volumeQueue) self->m_volumeQueue->Cancel();
+        }
         self->m_currentSource = source;
 
         if (backlight && now >= self->m_backlightHoldUntil)
@@ -153,8 +154,10 @@ void AppState::PollOnce(bool needDeploy)
         {
             self->m_volumeMax = volume->second > 0 ? volume->second : 100;
             // 拖动期间及发送后短时间内不回写轮询值，避免滑块被设备端的旧值拉回
-            if (now >= self->m_volumeHoldUntil)
+            if (volumeRevision == self->m_volumeRevision && !self->m_draggingVolume &&
+                (!self->m_volumeQueue || !self->m_volumeQueue->Busy()) && now >= self->m_volumeHoldUntil)
             {
+                if (volume->first > 0) self->m_muted = false;
                 self->m_volume = volume->first;
                 self->m_lastKnownVolume = volume->first;
             }
@@ -209,88 +212,104 @@ void AppState::SwitchSource(int sourceId)
     }
 }
 
+void AppState::DeviceChanged()
+{
+    if (m_volumeQueue) m_volumeQueue->Cancel();
+    ++m_volumeRevision;
+    m_volumeAccelerator.Reset();
+    m_online = false;
+    m_jarReady = false;
+    m_lastKnownVolume = -1;
+    m_muted = false;
+    Notify();
+    Refresh();
+}
+
 void AppState::BeginVolumeDrag()
 {
     m_draggingVolume = true;
+    ++m_volumeRevision;
+    if (m_volumeQueue) m_volumeQueue->Cancel();
     m_volumeHoldUntil = std::chrono::steady_clock::time_point::max();
 }
 
 void AppState::SetVolume(int target)
 {
     m_draggingVolume = false;
+    m_volumeAccelerator.Reset();
     m_volumeHoldUntil = std::chrono::steady_clock::now() + kVolumeHoldAfterRelease;
     ApplyVolume(target);
 }
 
-void AppState::ApplyVolume(int target)
+void AppState::HandleVolumeKey(VolumeKeyAction action)
 {
-    if (m_lastKnownVolume < 0)
+    if (!CanCaptureVolumeKeys()) return;
+    if (action.key == VolumeKey::Mute)
     {
-        return;
+        m_volumeAccelerator.Reset();
+        ToggleMute();
     }
-
-    int current = m_lastKnownVolume;
-    if (target == current)
+    else
     {
-        return;
+        int direction = action.key == VolumeKey::Up ? 1 : -1;
+        double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        auto step = m_volumeAccelerator.Next(direction, action.repeat, now);
+        if (!step) return;
+        int current = m_muted ? m_restoreVolume : m_lastKnownVolume;
+        ApplyVolume(current + direction * *step, std::chrono::milliseconds(350));
     }
+    if (OnVolumeKeyFeedback) OnVolumeKeyFeedback();
+}
 
-    int maxVolume = static_cast<int>(std::lround(m_volumeMax));
-    int predicted = std::clamp(target, 0, maxVolume > 0 ? maxVolume : 100);
+void AppState::ApplyVolume(int target, std::chrono::milliseconds debounce)
+{
+    if (m_lastKnownVolume < 0) return;
+    int maximum = std::max(1, static_cast<int>(std::lround(m_volumeMax)));
+    int predicted = std::clamp(target, 0, maximum);
+    m_muted = false;
     m_lastKnownVolume = predicted;
     m_volume = predicted;
     m_volumeHoldUntil = std::chrono::steady_clock::now() + kVolumeHoldAfterApply;
-    DebugLog(L"音量 " + std::to_wstring(current) + L" -> " + std::to_wstring(predicted));
+    EnqueueVolume(predicted, debounce);
     Notify();
+}
 
-    auto self = shared_from_this();
-    try
+void AppState::EnqueueVolume(int target, std::chrono::milliseconds debounce)
+{
+    if (!m_volumeQueue)
     {
-        std::thread([self, current, predicted] {
-            try
-            {
-                // 首选：VolDirectTool 直写（system 身份 + AudioManager，与小爱同路，瞬时）
-                VolDirect::Set(predicted);
-                std::this_thread::sleep_for(std::chrono::milliseconds(500));
-                if (auto volume = QueryVolume(); volume && volume->first == predicted)
-                {
-                    return; // 直写成功
-                }
-
-                // 回退：keyevent 步进（固件限制 ~70ms/步）
-                int actualValue = current;
-                if (auto volume = QueryVolume())
-                {
-                    actualValue = volume->first;
-                }
-                int step = predicted - actualValue;
-                if (step == 0)
-                {
-                    return;
-                }
-                std::wstring keycode = step > 0 ? L"24" : L"25"; // 24=VOLUME_UP, 25=VOLUME_DOWN
+        auto weak = weak_from_this();
+        auto dispatch = m_dispatch;
+        m_volumeQueue = std::make_unique<VolumeSyncQueue>(VolumeSyncBackend{
+            [](int value) { VolDirect::Set(value); },
+            []() -> std::optional<int> {
+                auto result = QueryVolume();
+                return result ? std::optional<int>(result->first) : std::nullopt;
+            },
+            [](int delta) {
+                if (delta == 0) return;
                 std::wstring command = L"input keyevent";
-                int repeats = std::min(std::abs(step), 200);
-                for (int i = 0; i < repeats; ++i)
-                {
-                    command.push_back(L' ');
-                    command += keycode;
-                }
+                for (int i = 0; i < std::min(std::abs(delta), 200); ++i)
+                    command += delta > 0 ? L" 24" : L" 25";
                 Adb::Exec({ L"shell", command }, 15000);
-                std::this_thread::sleep_for(std::chrono::milliseconds(400));
-                if (auto finalVolume = QueryVolume())
+            }
+        }, [weak, dispatch](uint64_t generation, std::optional<int> corrected) {
+            dispatch([weak, generation, corrected] {
+                auto self = weak.lock();
+                if (!self || !self->m_volumeQueue->IsCurrent(generation) || self->m_draggingVolume) return;
+                if (corrected)
                 {
-                    self->Post([self, value = finalVolume->first] { self->m_lastKnownVolume = value; });
+                    self->m_lastKnownVolume = *corrected;
+                    self->m_volume = *corrected;
+                    if (*corrected > 0) self->m_muted = false;
                 }
-            }
-            catch (...)
-            {
-            }
-        }).detach();
+                self->m_volumeHoldUntil = std::chrono::steady_clock::now() + kVolumeHoldAfterRelease;
+                self->Notify();
+            });
+        });
     }
-    catch (...)
-    {
-    }
+    ++m_volumeRevision;
+    m_volumeQueue->Enqueue(target, debounce);
 }
 
 void AppState::BeginBacklightDrag()
@@ -336,25 +355,16 @@ void AppState::SetBacklight(int target)
 
 void AppState::ToggleMute()
 {
-    auto self = shared_from_this();
-    try
-    {
-        std::thread([self] {
-            try
-            {
-                std::wstring command = L"input keyevent KEYCODE_VOLUME_MUTE";
-                auto result = Adb::Exec({ L"shell", command });
-                if ((!result || result->exitCode != 0) && Adb::Connect())
-                {
-                    Adb::Shell(command);
-                }
-            }
-            catch (...)
-            {
-            }
-        }).detach();
-    }
-    catch (...)
-    {
-    }
+    if (m_lastKnownVolume < 0) return;
+    m_volumeAccelerator.Reset();
+    // 同一条绝对音量队列执行静音/恢复，避免缓冲中的旧写入把静音重新打开。
+    // 保存静音前的音量，再次按静音键恢复；不依赖固件不可查询的 mute 标志。
+    m_muted = !m_muted;
+    if (m_muted) m_restoreVolume = std::max(1, m_lastKnownVolume);
+    int target = m_muted ? 0 : std::min(m_restoreVolume, std::max(1, static_cast<int>(m_volumeMax)));
+    m_lastKnownVolume = target;
+    m_volume = target;
+    m_volumeHoldUntil = std::chrono::steady_clock::now() + kVolumeHoldAfterRelease;
+    EnqueueVolume(target, {});
+    Notify();
 }

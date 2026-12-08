@@ -19,6 +19,13 @@ inline constexpr SourceItem kSourceItems[] = {
 };
 inline constexpr size_t kSourceCount = sizeof(kSourceItems) / sizeof(kSourceItems[0]);
 
+inline wchar_t const* SourceName(int id)
+{
+    for (auto const& item : kSourceItems)
+        if (item.id == id) return item.name;
+    return L"未知";
+}
+
 // MTK 寄存器通道（背光等真正生效的硬件写入）
 namespace Mtk
 {

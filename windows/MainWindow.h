@@ -14,7 +14,7 @@
 #include <winrt/Microsoft.UI.Xaml.Media.h>
 #include <winrt/Microsoft.UI.Xaml.Shapes.h>
 
-#include "AppState.h"
+#include "TrayProtocol.h"
 #include "UiTheme.h"
 #include "PanelPlacement.h"
 
@@ -22,7 +22,8 @@
 class MainWindow
 {
 public:
-    explicit MainWindow(std::shared_ptr<AppState> state);
+    using SendCommand = std::function<void(TrayProtocol::Command, int)>;
+    MainWindow(TrayProtocol::Snapshot const& state, SendCommand send);
     ~MainWindow();
 
     MainWindow(MainWindow const&) = delete;
@@ -71,7 +72,8 @@ private:
     void CommitBacklight();
     double ScaleFactor() const;
 
-    std::shared_ptr<AppState> m_state;
+    TrayProtocol::Snapshot const& m_state;
+    SendCommand m_send;
     winrt::Microsoft::UI::Xaml::Window m_window{ nullptr };
     winrt::Microsoft::UI::Windowing::AppWindow m_appWindow{ nullptr };
     HWND m_hwnd{ nullptr };

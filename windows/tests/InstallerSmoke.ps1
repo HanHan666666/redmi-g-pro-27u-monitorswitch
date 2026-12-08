@@ -46,20 +46,30 @@ $startInfo.FileName = Join-Path $installDir 'MonitorSwitch.exe'
 $startInfo.UseShellExecute = $false
 $startInfo.CreateNoWindow = $true
 $startInfo.Environment['MONITORSWITCH_NO_AUTO_HIDE'] = '1'
+$startInfo.Environment['MONITORSWITCH_PREVIEW_HUD'] = '1'
+$configKey = 'HKCU:\Software\Wuhan\MonitorSwitch'
+if (-not (Test-Path -LiteralPath $configKey)) { New-Item -Path $configKey -Force | Out-Null }
+Set-ItemProperty -LiteralPath $configKey -Name CaptureVolumeKeys -Value 1 -Type DWord
 $application = [Diagnostics.Process]::Start($startInfo)
 $appLog = Join-Path $env:LOCALAPPDATA 'MonitorSwitch\app.log'
 try {
     Start-Sleep -Seconds 8
     if ($application.HasExited) { throw "MonitorSwitch exited during startup: $($application.ExitCode)" }
     $text = Get-Content -LiteralPath $appLog -Raw -Encoding unicode
-    if ($text -notmatch 'panel created' -or $text -match 'UnhandledException|OnLaunched hresult_error|OnLaunched unknown exception') {
-        throw 'The installed WinUI panel did not start successfully. See app.log.'
+    if ($text -notmatch 'panel created' -or $text -notmatch 'volume HUD preview created' -or
+        $text -match 'UnhandledException|OnLaunched hresult_error|OnLaunched unknown exception|Volume key listener could not start') {
+        throw 'The installed WinUI panel, volume HUD, or keyboard listener did not start successfully. See app.log.'
     }
 }
 finally {
     if (-not $application.HasExited) { $application.Kill($true); $application.WaitForExit() }
     if (Test-Path -LiteralPath $appLog) { Copy-Item -LiteralPath $appLog -Destination $logDir }
 }
+
+# A configured loopback address keeps this disposable runner in normal tray
+# mode without depending on a monitor or opening first-run settings.
+Set-ItemProperty -LiteralPath $configKey -Name DeviceAddress -Value '127.0.0.1:1' -Type String
+& (Join-Path $PSScriptRoot 'TrayMemory.ps1') -Executable (Join-Path $installDir 'MonitorSwitch.exe')
 
 Invoke-Installer (Join-Path $installDir 'unins000.exe') @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$logDir\uninstall.log")
 if (Test-Path -LiteralPath (Join-Path $installDir 'MonitorSwitch.exe')) { throw 'Uninstall left the application executable behind.' }

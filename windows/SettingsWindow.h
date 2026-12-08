@@ -15,7 +15,9 @@ public:
     void Show();
     void Hide();
     std::function<void()> OnSaved;
+    std::function<bool(bool)> OnCaptureChanged;
 
+    bool IsVisible() const { return IsWindowVisible(m_hwnd) != FALSE; }
 private:
     void BuildUi();
     void Save();
@@ -24,6 +26,8 @@ private:
     void ApplyTheme();
     void SyncStartupSwitch();
     void ChangeStartup();
+    void SyncVolumeKeySwitch();
+    void ChangeVolumeKeys();
     winrt::Microsoft::UI::Xaml::Window m_window{ nullptr };
     winrt::Microsoft::UI::Windowing::AppWindow m_appWindow{ nullptr };
     HWND m_hwnd{ nullptr };
@@ -33,4 +37,7 @@ private:
     winrt::Microsoft::UI::Xaml::Controls::ToggleSwitch m_startupSwitch{ nullptr };
     winrt::Microsoft::UI::Xaml::Controls::InfoBar m_startupError{ nullptr };
     bool m_syncingStartup{ false };
+    winrt::Microsoft::UI::Xaml::Controls::ToggleSwitch m_volumeKeySwitch{ nullptr };
+    winrt::Microsoft::UI::Xaml::Controls::InfoBar m_volumeKeyError{ nullptr };
+    bool m_syncingVolumeKeys{ false };
 };

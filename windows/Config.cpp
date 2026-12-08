@@ -83,3 +83,25 @@ std::optional<std::wstring> Config::Normalize(std::wstring const& raw)
     }
     return normalized + L":" + std::to_wstring(*port);
 }
+
+std::optional<bool> Config::CaptureVolumeKeys()
+{
+    DWORD value = 0, size = sizeof(value);
+    auto status = RegGetValueW(HKEY_CURRENT_USER, kRegistryPath, L"CaptureVolumeKeys",
+        RRF_RT_REG_DWORD, nullptr, &value, &size);
+    if (status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND) return false;
+    if (status != ERROR_SUCCESS) return std::nullopt;
+    return value != 0;
+}
+
+bool Config::SetCaptureVolumeKeys(bool enabled)
+{
+    HKEY key = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, kRegistryPath, 0, nullptr, 0,
+        KEY_SET_VALUE, nullptr, &key, nullptr) != ERROR_SUCCESS) return false;
+    DWORD value = enabled ? 1 : 0;
+    auto status = RegSetValueExW(key, L"CaptureVolumeKeys", 0, REG_DWORD,
+        reinterpret_cast<BYTE const*>(&value), sizeof(value));
+    RegCloseKey(key);
+    return status == ERROR_SUCCESS;
+}

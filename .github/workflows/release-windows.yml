@@ -59,6 +59,14 @@ jobs:
           & './windows/build/tests/startup tests/StartupTests.exe'
           if ($LASTEXITCODE -ne 0) { throw 'Startup registration tests failed.' }
 
+      - name: Test volume key routing, acceleration, and queued device writes
+        shell: pwsh
+        run: |
+          msbuild windows/tests/VolumeTests.vcxproj /m /nologo /p:Configuration=Release /p:Platform=x64 /v:minimal
+          if ($LASTEXITCODE -ne 0) { throw 'Volume tests failed to build.' }
+          & './windows/build/tests/volume/VolumeTests.exe'
+          if ($LASTEXITCODE -ne 0) { throw 'Volume tests failed.' }
+
       - name: Package installer and portable ZIP
         shell: pwsh
         env:
