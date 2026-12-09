@@ -30,6 +30,7 @@ struct VolumeSyncTiming {
 /// - 直写后分多轮校验（可随时被新按键打断），只有确认直写彻底未生效时才走 keyevent 回退。
 final class VolumeSyncQueue {
     private let backend: VolumeSyncBackend
+    private let writeVerified: ((Int, @escaping (Int?) -> Void) -> Void)?
     private let timing: VolumeSyncTiming
     private let workerQueue: DispatchQueue
     private let callbackQueue: DispatchQueue
@@ -51,11 +52,13 @@ final class VolumeSyncQueue {
 
     init(
         backend: VolumeSyncBackend = .live,
+        writeVerified: ((Int, @escaping (Int?) -> Void) -> Void)? = nil,
         timing: VolumeSyncTiming = .default,
         workerQueue: DispatchQueue = DispatchQueue(label: "monitorswitch.volume.worker", qos: .userInitiated),
         callbackQueue: DispatchQueue = .main
     ) {
         self.backend = backend
+        self.writeVerified = writeVerified
         self.timing = timing
         self.workerQueue = workerQueue
         self.callbackQueue = callbackQueue
@@ -95,6 +98,15 @@ final class VolumeSyncQueue {
         callbackQueue.asyncAfter(deadline: .now() + debounce, execute: work)
     }
 
+    func cancel() {
+        flushWorkItem?.cancel()
+        flushWorkItem = nil
+        withLock {
+            generation &+= 1
+            committedTarget = nil
+        }
+    }
+
     private func withLock<T>(_ body: () -> T) -> T {
         lock.lock()
         defer { lock.unlock() }
@@ -115,8 +127,33 @@ final class VolumeSyncQueue {
         }
         guard shouldStart else { return }
 
-        workerQueue.async { [weak self] in
-            self?.runWorkerLoop()
+        if let writeVerified {
+            runVerifiedWrite(writeVerified)
+        } else {
+            workerQueue.async { [weak self] in
+                self?.runWorkerLoop()
+            }
+        }
+    }
+
+    private func takeNextJob() -> (value: Int, generation: UInt64)? {
+        withLock {
+            let next = committedTarget
+            committedTarget = nil
+            if next == nil { workerRunning = false }
+            return next
+        }
+    }
+
+    private func runVerifiedWrite(_ write: @escaping (Int, @escaping (Int?) -> Void) -> Void) {
+        guard let job = takeNextJob() else { return }
+        onDispatch?(job.value)
+        write(job.value) { [weak self] actual in
+            guard let self else { return }
+            if let actual {
+                self.notifySettled(correctedValue: actual, expectedGeneration: job.generation)
+            }
+            self.runVerifiedWrite(write)
         }
     }
 
@@ -132,16 +169,7 @@ final class VolumeSyncQueue {
     }
 
     private func runWorkerLoop() {
-        while true {
-            let job: (value: Int, generation: UInt64)? = withLock {
-                let next = committedTarget
-                committedTarget = nil
-                if next == nil {
-                    workerRunning = false
-                }
-                return next
-            }
-            guard let job else { break }
+        while let job = takeNextJob() {
             if isSuperseded(job.generation) { continue }
 
             // ① 首选：VolDirectTool 一步到位直写（system 身份 + AudioManager）

@@ -359,6 +359,91 @@ runTest("多轮校验后直写仍未生效时自动走 keyevent 回退并回传�
     try expectEqual(settledValue, 17, "should report actual verified volume back to state")
 }
 
+print("BleProtocol:")
+runTest("编码七条命令，以单个换行符收尾") {
+    let commands: [(BleProtocol.Command, String)] = [
+        (.auth("令牌 ' \""), "AUTH 令牌 ' \"\n"),
+        (.state, "STATE\n"), (.source(29), "SOURCE 29\n"), (.volume(0), "VOLUME 0\n"),
+        (.mute, "MUTE\n"), (.backlight(100), "BACKLIGHT 100\n"), (.ping, "PING\n"),
+    ]
+    for (command, expected) in commands {
+        try expectEqual(try command.encode(), Data(expected.utf8))
+    }
+}
+
+runTest("拒绝多行 Token、无效输入和长度达到 120 字节的命令") {
+    let maximumToken = "令" + String(repeating: "x", count: 110)
+    try expectEqual(try BleProtocol.Command.auth(maximumToken).encode().count, 119)
+    for command in [BleProtocol.Command.auth(maximumToken + "x"), .auth(""), .auth("bad\nSTATE"),
+                    .auth("bad\r"), .source(25), .volume(101), .backlight(0)] {
+        try expect((try? command.encode()) == nil, "invalid command should be rejected")
+    }
+}
+
+runTest("通知拆包支持 UTF-8 跨包、连续多行和未完成行") {
+    var buffer = BleProtocol.LineBuffer()
+    let first = Data(#"{"ok":false,"cmd":"AUTH","err":"令牌"}"#.utf8)
+    let second = Data(#"{"ok":true,"cmd":"PING"}"#.utf8)
+    let split = first.firstIndex(where: { $0 >= 128 })! + 1
+    try expectEqual(try buffer.append(first.prefix(split)), [])
+    try expectEqual(try buffer.append(first.suffix(from: split) + Data([10]) + second + Data([10, 123])),
+                    [first, second])
+    try expectEqual(try buffer.append(Data([125, 10])), [Data("{}".utf8)])
+    try expect((try? buffer.append(Data(repeating: 65, count: 513))) == nil, "oversized line")
+    try expectEqual(try buffer.append(second + Data([10])), [second])
+}
+
+runTest("解析完整状态与鉴权失败，拒绝不合协议的应答") {
+    let state = try BleProtocol.Response.decode(Data(
+        #"{"ok":true,"cmd":"STATE","source":29,"volume":24,"volumeMax":100,"muted":false,"backlight":65}"#.utf8
+    ))
+    try expectEqual(state.cmd, .state)
+    try expectEqual(state.source, 29)
+    try expectEqual(state.volume, 24)
+    try expectEqual(state.volumeMax, 100)
+    try expectEqual(state.muted, false)
+    try expectEqual(state.backlight, 65)
+    let denied = try BleProtocol.Response.decode(Data(#"{"ok":false,"cmd":"AUTH","err":"unauthorized"}"#.utf8))
+    try expectEqual(denied.ok, false)
+    try expectEqual(denied.err, "unauthorized")
+    for malformed in [#"{"ok":true,"cmd":"SHELL"}"#, #"{"ok":false,"cmd":"AUTH"}"#,
+                      #"{"ok":true,"cmd":"STATE","volume":101}"#, #"[1,2,3]"#] {
+        try expect((try? BleProtocol.Response.decode(Data(malformed.utf8))) == nil, "invalid response")
+    }
+}
+
+runTest("蓝牙音量队列使用指令应答校准，取消时丢弃尚未发送的值") {
+    let callbacks = DispatchQueue(label: "test.cb.ble-volume")
+    let settled = DispatchSemaphore(value: 0)
+    var writes: [Int] = []
+    var reply: ((Int?) -> Void)?
+    var corrected: Int?
+    let queue = VolumeSyncQueue(writeVerified: { target, done in
+        writes.append(target)
+        reply = done
+    }, callbackQueue: callbacks)
+    queue.onSettled = { value in
+        corrected = value
+        settled.signal()
+    }
+    try callbacks.sync {
+        queue.enqueue(target: 20, debounce: 0)
+        queue.enqueue(target: 23, debounce: 0)
+        queue.enqueue(target: 26, debounce: 0)
+        try expectEqual(writes, [20])
+        reply?(20)
+        try expectEqual(writes, [20, 26])
+        reply?(25)
+    }
+    try expect(settled.wait(timeout: .now() + 1) == .success, "latest write should settle")
+    try callbacks.sync {
+        try expectEqual(corrected, 25)
+        queue.enqueue(target: 27, debounce: 0.01)
+        queue.cancel()
+        try expect(!queue.isBusy, "cancel should clear pending writes")
+    }
+}
+
 print("")
 if failedTests == 0 {
     print("✅ 全部 \(totalTests) 项 macOS 核心测试通过")

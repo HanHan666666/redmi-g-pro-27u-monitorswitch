@@ -17,7 +17,18 @@ APP=build/MonitorSwitch.app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS"
 
+SDK_ARGS=()
+if [[ -z "${SDKROOT:-}" && "$(xcode-select -p)" == /Library/Developer/CommandLineTools && \
+      "$(xcrun --sdk macosx --show-sdk-version)" == 27.* ]]; then
+  # Command Line Tools 27 lacks the SwiftUI State macro plug-in shipped with Xcode.
+  CLT_SDK=/Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk
+  if [[ -d "$CLT_SDK" ]]; then
+    SDK_ARGS=(-sdk "$CLT_SDK")
+  fi
+fi
+
 swiftc -O -swift-version 5 -parse-as-library \
+  "${SDK_ARGS[@]}" \
   -target arm64-apple-macos13.0 \
   macos/Sources/Core/*.swift \
   macos/Sources/App/*.swift \
@@ -39,6 +50,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSPrincipalClass</key><string>NSApplication</string>
+    <key>NSBluetoothAlwaysUsageDescription</key><string>通过蓝牙连接 Redmi G Pro 27U 并控制显示器。</string>
 </dict>
 </plist>
 PLIST

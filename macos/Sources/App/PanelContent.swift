@@ -210,7 +210,9 @@ struct PanelContent: View {
     }
 
     private var statusDetail: String {
-        if state.adbMissing {
+        if state.connectionMode == .bluetooth {
+            return state.bluetoothDetail
+        } else if state.adbMissing {
             return "未找到 adb，请安装 platform-tools"
         } else if !state.configured {
             return "请在设置中填写显示器地址"

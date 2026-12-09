@@ -6,8 +6,8 @@ final class SettingsPanelController: NSObject, NSWindowDelegate {
     static let shared = SettingsPanelController()
     private var panel: NSPanel?
 
-    func show(state: AppState, initial: String, onSave: @escaping (String) -> Void) {
-        let view = SettingsView(state: state, address: initial, onSave: onSave)
+    func show(state: AppState) {
+        let view = SettingsView(state: state)
         let hosting = NSHostingController(rootView: view)
         hosting.sizingOptions = .preferredContentSize
         if let panel {
@@ -38,8 +38,9 @@ final class SettingsPanelController: NSObject, NSWindowDelegate {
 struct SettingsView: View {
     @ObservedObject var state: AppState
     @Environment(\.colorScheme) private var colorScheme
-    @State var address: String
-    let onSave: (String) -> Void
+    @State private var mode = Config.connectionMode
+    @State private var address = Config.deviceAddress ?? ""
+    @State private var token = Config.bleToken
     @State private var invalid = false
 
     private var isDark: Bool { colorScheme == .dark }
@@ -47,17 +48,42 @@ struct SettingsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 8) {
-                Text("显示器 ADB 地址").font(.headline)
-                Text("在显示器上开启「网络 ADB 调试」后获得的 IP 地址，端口可省略（默认 5555）。")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                TextField("例如 192.168.1.100:5555", text: $address)
-                    .textFieldStyle(.roundedBorder)
-                    .accessibilityLabel("显示器 ADB 地址")
-                    .onChange(of: address) { _ in invalid = false }
+                Picker("连接方式", selection: $mode) {
+                    Text("蓝牙").tag(ConnectionMode.bluetooth)
+                    Text("ADB").tag(ConnectionMode.adb)
+                }
+                .pickerStyle(.segmented)
+                .onChange(of: mode) { _ in invalid = false }
+
+                if mode == .adb {
+                    Text("显示器 ADB 地址").font(.headline)
+                    Text("在显示器上开启「网络 ADB 调试」后获得的 IP 地址，端口可省略（默认 5555）。")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    TextField("例如 192.168.1.100:5555", text: $address)
+                        .textFieldStyle(.roundedBorder)
+                        .accessibilityLabel("显示器 ADB 地址")
+                        .onChange(of: address) { _ in invalid = false }
+                } else {
+                    Text("蓝牙 Token").font(.headline)
+                    SecureField("显示器端应用显示的 Token", text: $token)
+                        .textFieldStyle(.roundedBorder)
+                        .accessibilityLabel("蓝牙 Token")
+                        .onChange(of: token) { _ in invalid = false }
+                    HStack {
+                        Text(state.connectionMode == .bluetooth ? state.bluetoothDetail : "蓝牙未启用")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                        Spacer()
+                        Button("重连") { save(close: false) }
+                            .controlSize(.small)
+                    }
+                }
                 if invalid {
-                    Text("地址无效，请检查后重试").font(.caption).foregroundColor(.red)
+                    Text(mode == .adb ? "地址无效，请检查后重试" : "Token 需为 1–113 字节且不含控制字符")
+                        .font(.caption)
+                        .foregroundColor(.red)
                 }
             }
 
@@ -84,15 +110,7 @@ struct SettingsView: View {
                     NSApp.keyWindow?.close()
                 }
                 .keyboardShortcut(.cancelAction)
-                Button("保存地址") {
-                    if Config.normalize(address) != nil {
-                        invalid = false
-                        NSApp.keyWindow?.close()
-                        onSave(address)
-                    } else {
-                        invalid = true
-                    }
-                }
+                Button(mode == .adb ? "保存地址" : "保存") { save(close: true) }
                 .keyboardShortcut(.defaultAction)
             }
             .padding(.top, 4)
@@ -102,6 +120,16 @@ struct SettingsView: View {
         .onAppear {
             state.refreshVolumeKeyCapture()
         }
+    }
+
+    private func save(close: Bool) {
+        let valid = mode == .adb
+            ? Config.normalize(address) != nil
+            : (try? BleProtocol.Command.auth(token).encode()) != nil
+        invalid = !valid
+        guard valid else { return }
+        state.saveConnection(mode: mode, address: address, token: token)
+        if close { NSApp.keyWindow?.close() }
     }
 
     @ViewBuilder

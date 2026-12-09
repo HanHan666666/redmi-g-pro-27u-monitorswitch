@@ -12,6 +12,9 @@ final class AppState: ObservableObject {
     @Published var volumeMax: Double = 100
     @Published var isMuted = false
     @Published var backlight: Double = 0
+    @Published private(set) var connectionMode = Config.connectionMode
+    @Published private var bluetoothStatus = BleClient.Status.stopped
+    @Published private var bluetoothError: String?
 
     @Published var captureVolumeKeys: Bool {
         didSet {
@@ -33,6 +36,11 @@ final class AppState: ObservableObject {
     private(set) var isDraggingVolume = false
 
     private let volumeQueue = VolumeSyncQueue()
+    private let ble = BleClient()
+    private var bleVolumeQueue: VolumeSyncQueue?
+    private var confirmedBleVolume: Int?
+    private var confirmedBleMuted = false
+    private var connectionVersion = 0
     private var volumeAccelerator = VolumeStepAccelerator()
     private let volumeKeyInterceptor = VolumeKeyInterceptor()
     private var permissionPollTimer: Timer?
@@ -53,7 +61,7 @@ final class AppState: ObservableObject {
         }
         volumeQueue.onSettled = { [weak self] correctedValue in
             MainActor.assumeIsolated {
-                guard let self, !self.isDraggingVolume else { return }
+                guard let self, self.connectionMode == .adb, !self.isDraggingVolume else { return }
                 if let correctedValue {
                     self.lastKnownVolume = correctedValue
                     self.volume = Double(correctedValue)
@@ -66,6 +74,7 @@ final class AppState: ObservableObject {
             MainActor.assumeIsolated {
                 guard let self else { return false }
                 return self.captureVolumeKeys && self.online
+                    && (self.connectionMode == .adb || self.lastKnownVolume >= 0)
             }
         }
         volumeKeyInterceptor.onAction = { [weak self] action in
@@ -85,14 +94,15 @@ final class AppState: ObservableObject {
             }
         }
 
-        refresh()
-        refreshTimer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                self?.refresh(fromTimer: true)
-            }
+        ble.onStatus = { [weak self] status in
+            MainActor.assumeIsolated { self?.updateBluetoothStatus(status) }
         }
-        if Config.deviceAddress == nil {
-            // 首次运行：弹设置面板
+        ble.onRememberPeripheral = { Config.blePeripheralUUID = $0 }
+        ble.onState = { [weak self] response in
+            MainActor.assumeIsolated { self?.applyBleState(response) }
+        }
+        startConnection()
+        if connectionMode == .adb && Config.deviceAddress == nil {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
                 self?.openSettings()
             }
@@ -104,25 +114,164 @@ final class AppState: ObservableObject {
     }
 
     private var isVolumeBusy: Bool {
-        isDraggingVolume || volumeQueue.isBusy
+        isDraggingVolume || (connectionMode == .adb ? volumeQueue.isBusy : bleVolumeQueue?.isBusy == true)
+    }
+
+    var bluetoothDetail: String {
+        bluetoothError ?? bluetoothStatus.label
+    }
+
+    private func startConnection() {
+        connectionVersion += 1
+        online = false
+        currentSource = nil
+        adbMissing = false
+        jarReady = false
+        volumeQueue.cancel()
+        resetBleVolume()
+        volumeAccelerator.reset()
+        refreshTimer?.invalidate()
+        refreshTimer = nil
+        lastKnownVolume = -1
+        lastKnownBacklight = -1
+        isDraggingVolume = false
+        isDraggingBacklight = false
+        volumeHoldUntil = .distantPast
+        backlightHoldUntil = .distantPast
+        volume = 0
+        volumeMax = 100
+        backlight = 0
+        isMuted = false
+
+        if connectionMode == .bluetooth {
+            configured = true
+            ble.start(token: Config.bleToken, preferredID: Config.blePeripheralUUID)
+        } else {
+            ble.stop()
+            configured = Config.deviceAddress != nil
+            refresh()
+            refreshTimer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
+                Task { @MainActor in self?.refresh(fromTimer: true) }
+            }
+        }
+    }
+
+    private func updateBluetoothStatus(_ status: BleClient.Status) {
+        bluetoothStatus = status
+        bluetoothError = nil
+        guard connectionMode == .bluetooth else { return }
+        online = status == .ready
+        if online {
+            let queue = VolumeSyncQueue(writeVerified: { [weak self] target, done in
+                MainActor.assumeIsolated {
+                    guard let self, self.online, self.connectionMode == .bluetooth else {
+                        done(nil)
+                        return
+                    }
+                    self.sendBle(.volume(target)) { [weak self] reply in
+                        guard let self else { done(nil); return }
+                        self.recordBleAudio(reply)
+                        done(self.confirmedBleVolume)
+                    }
+                }
+            })
+            queue.onSettled = { [weak self, weak queue] correctedValue in
+                MainActor.assumeIsolated {
+                    guard let self, let queue, self.bleVolumeQueue === queue,
+                          !self.isDraggingVolume, let correctedValue else { return }
+                    self.lastKnownVolume = correctedValue
+                    self.volume = Double(correctedValue)
+                    self.isMuted = self.confirmedBleMuted
+                }
+            }
+            bleVolumeQueue = queue
+            refreshBleState()
+        } else {
+            resetBleVolume()
+            lastKnownVolume = -1
+            lastKnownBacklight = -1
+            currentSource = nil
+            volumeAccelerator.reset()
+        }
+    }
+
+    private func resetBleVolume() {
+        bleVolumeQueue?.cancel()
+        bleVolumeQueue = nil
+        confirmedBleVolume = nil
+        confirmedBleMuted = false
+    }
+
+    private func sendBle(_ command: BleProtocol.Command, completion: @escaping (BleProtocol.Response?) -> Void) {
+        ble.send(command) { [weak self] response in
+            MainActor.assumeIsolated {
+                if let self, self.connectionMode == .bluetooth, self.online {
+                    switch response?.err {
+                    case "unsupported": self.bluetoothError = "显示器不支持此蓝牙操作"
+                    case "not_applied": self.bluetoothError = "显示器未应用 \(command.name.rawValue)"
+                    case nil: self.bluetoothError = response == nil ? "蓝牙指令未完成" : nil
+                    default: self.bluetoothError = "蓝牙指令失败（\(command.name.rawValue)）"
+                    }
+                }
+                completion(response)
+            }
+        }
+    }
+
+    private func refreshBleState(after commandError: String? = nil) {
+        sendBle(.state) { [weak self] response in
+            if let response, response.ok {
+                self?.applyBleState(response)
+                self?.bluetoothError = commandError
+            }
+        }
+    }
+
+    private func recordBleAudio(_ response: BleProtocol.Response?) {
+        if let actual = response?.volume { confirmedBleVolume = actual }
+        if let muted = response?.muted { confirmedBleMuted = muted }
+    }
+
+    private func applyBleState(_ response: BleProtocol.Response) {
+        currentSource = response.source
+        if let value = response.backlight, !isDraggingBacklight {
+            lastKnownBacklight = value
+            backlight = Double(value)
+        } else if lastKnownBacklight < 0 && !isDraggingBacklight {
+            backlight = 0
+        }
+        recordBleAudio(response)
+        if let value = response.volumeMax { volumeMax = Double(value) }
+        if !isVolumeBusy, let value = confirmedBleVolume {
+            lastKnownVolume = value
+            volume = Double(value)
+            isMuted = confirmedBleMuted
+        }
     }
 
     // MARK: 轮询与切源
 
     func refresh(fromTimer: Bool = false) {
+        if connectionMode == .bluetooth {
+            guard !fromTimer else { return }
+            if online { refreshBleState() } else { startConnection() }
+            return
+        }
         // 正在进行高频按键调音时跳过定时轮询，避免 10s 轮询占用串行 ADB 队列
         if fromTimer && isVolumeBusy { return }
         let needDeployJar = !jarReady
+        let version = connectionVersion
 
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let hasAddress = Config.deviceAddress != nil
             let adbFound = Adb.binary() != nil // 首次会探测 adb 路径，不能放主线程
             guard hasAddress, adbFound else {
                 Task { @MainActor [weak self] in
-                    self?.configured = hasAddress
-                    self?.adbMissing = !adbFound
-                    self?.online = false
-                    self?.currentSource = nil
+                    guard let self, self.connectionVersion == version else { return }
+                    self.configured = hasAddress
+                    self.adbMissing = !adbFound
+                    self.online = false
+                    self.currentSource = nil
                 }
                 return
             }
@@ -148,7 +297,7 @@ final class AppState: ObservableObject {
             }
 
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, self.connectionVersion == version else { return }
                 self.configured = hasAddress
                 self.adbMissing = !adbFound
                 self.online = online
@@ -175,9 +324,22 @@ final class AppState: ObservableObject {
     }
 
     func switchSource(_ id: Int) {
+        if connectionMode == .bluetooth {
+            guard online else { return }
+            sendBle(.source(id)) { [weak self] response in
+                guard let self, self.online, response != nil else { return }
+                let sourceError = self.bluetoothError
+                self.refreshBleState(after: sourceError)
+            }
+            return
+        }
+        let version = connectionVersion
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard Adb.connect() else {
-                Task { @MainActor [weak self] in self?.online = false }
+                Task { @MainActor [weak self] in
+                    guard let self, self.connectionVersion == version else { return }
+                    self.online = false
+                }
                 return
             }
             // 与 Toolbox 相同的顺序：先停播放器再拉起目标源，避免停在原 Activity 上
@@ -189,7 +351,8 @@ final class AppState: ObservableObject {
             let raw = Adb.shell("settings get global mitv.tvplayer.hdmi.last.source") ?? ""
             let updatedSource = Int(raw) ?? id
             Task { @MainActor [weak self] in
-                self?.currentSource = updatedSource
+                guard let self, self.connectionVersion == version else { return }
+                self.currentSource = updatedSource
             }
         }
     }
@@ -280,6 +443,7 @@ final class AppState: ObservableObject {
         let maxVol = max(Int(volumeMax), 1)
         // 刚连上尚未读回音量时退化为发原始 keyevent 并刷新同步
         guard lastKnownVolume >= 0 else {
+            guard connectionMode == .adb else { return }
             let keycode = direction > 0 ? "24" : "25"
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 _ = Adb.shell("input keyevent \(keycode)")
@@ -304,7 +468,7 @@ final class AppState: ObservableObject {
         let sign = direction > 0 ? "+" : "-"
         volumeLog.info("按键音量 \(current, privacy: .public) → \(target, privacy: .public) (\(sign, privacy: .public)\(step, privacy: .public))")
         // 纯停手缓冲：连按/长按期间只更新悬浮窗目标值，停手 350ms 后一步到位直写最终音量
-        volumeQueue.enqueue(target: target, debounce: 0.35)
+        enqueueVolume(target, debounce: 0.35)
     }
 
     // MARK: 音量滑块与静音
@@ -329,10 +493,16 @@ final class AppState: ObservableObject {
         lastKnownVolume = predicted
         volume = Double(predicted)
         volumeLog.info("音量 \(current, privacy: .public) → \(predicted, privacy: .public) (\(sign, privacy: .public)\(abs(predicted - current), privacy: .public))")
-        volumeQueue.enqueue(target: predicted, debounce: 0)
+        enqueueVolume(predicted, debounce: 0)
+    }
+
+    private func enqueueVolume(_ target: Int, debounce: TimeInterval) {
+        let queue = connectionMode == .adb ? volumeQueue : bleVolumeQueue
+        queue?.enqueue(target: target, debounce: debounce)
     }
 
     func toggleMute(showHUD: Bool = false) {
+        guard connectionMode == .adb || online else { return }
         isMuted.toggle()
         volumeHoldUntil = Date().addingTimeInterval(1.5)
         if showHUD {
@@ -342,6 +512,25 @@ final class AppState: ObservableObject {
                 maxVolume: max(Int(volumeMax), 1),
                 isMuted: isMuted
             )
+        }
+        if connectionMode == .bluetooth {
+            sendBle(.mute) { [weak self] reply in
+                guard let self, self.online else { return }
+                self.recordBleAudio(reply)
+                self.isMuted = self.confirmedBleMuted
+                if !self.isVolumeBusy, let actual = self.confirmedBleVolume {
+                    self.lastKnownVolume = actual
+                    self.volume = Double(actual)
+                }
+                if showHUD {
+                    VolumeHUDController.shared.show(
+                        volume: Int(self.volume.rounded()),
+                        maxVolume: max(Int(self.volumeMax), 1),
+                        isMuted: self.isMuted
+                    )
+                }
+            }
+            return
         }
         DispatchQueue.global(qos: .userInitiated).async {
             let command = "input keyevent KEYCODE_VOLUME_MUTE"
@@ -361,8 +550,18 @@ final class AppState: ObservableObject {
     func setBacklight(_ target: Int) {
         isDraggingBacklight = false
         backlightHoldUntil = Date().addingTimeInterval(1.5)
-        guard lastKnownBacklight >= 0, target != lastKnownBacklight else { return }
         let predicted = min(max(target, 1), 100) // 工具箱下限是 1：0 可能黑屏
+        if connectionMode == .bluetooth {
+            guard online else { return }
+            backlight = Double(predicted)
+            sendBle(.backlight(predicted)) { [weak self] reply in
+                guard let self, self.online, !self.isDraggingBacklight else { return }
+                if let value = reply?.backlight { self.lastKnownBacklight = value }
+                self.backlight = Double(max(1, self.lastKnownBacklight))
+            }
+            return
+        }
+        guard lastKnownBacklight >= 0, target != lastKnownBacklight else { return }
         lastKnownBacklight = predicted
         backlight = Double(predicted)
         DispatchQueue.global(qos: .userInitiated).async {
@@ -375,10 +574,20 @@ final class AppState: ObservableObject {
 
     func openSettings() {
         refreshVolumeKeyCapture()
-        SettingsPanelController.shared.show(state: self, initial: Config.deviceAddress ?? "") { [weak self] address in
+        SettingsPanelController.shared.show(state: self)
+    }
+
+    func saveConnection(mode: ConnectionMode, address: String, token: String) {
+        switch mode {
+        case .adb:
             guard let normalized = Config.normalize(address) else { return }
             Config.deviceAddress = normalized
-            self?.refresh()
+        case .bluetooth:
+            guard (try? BleProtocol.Command.auth(token).encode()) != nil else { return }
+            Config.bleToken = token
         }
+        Config.connectionMode = mode
+        connectionMode = mode
+        startConnection()
     }
 }
