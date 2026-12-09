@@ -61,16 +61,24 @@ jar cf "$work/classes.jar" -C "$work/classes" .
 )
 "$tools/zipalign" -f 4 "$work/unsigned.apk" "$work/aligned.apk"
 
-keystore=".keystore/monitorswitch.jks"
+keystore="${ANDROID_KEYSTORE_PATH:-.keystore/monitorswitch.jks}"
+ks_alias="${ANDROID_KEY_ALIAS:-monitorswitch}"
+ks_pass="${ANDROID_KEYSTORE_PASS:-android}"
+key_pass="${ANDROID_KEY_PASS:-$ks_pass}"
 if [[ ! -f "$keystore" ]]; then
+    if [[ -n "${ANDROID_KEYSTORE_PATH:-}" ]]; then
+        echo "找不到指定的签名密钥：$keystore" >&2
+        exit 1
+    fi
     keytool -genkeypair -storetype JKS -keystore "$work/monitorswitch.jks" \
-        -storepass android -keypass android -alias monitorswitch \
+        -storepass "$ks_pass" -keypass "$key_pass" -alias "$ks_alias" \
         -dname 'CN=MonitorSwitch BLE' -keyalg RSA -keysize 2048 -validity 10000
     # Keep the same signing key across rebuilds, including concurrent invocations.
     ln "$work/monitorswitch.jks" "$keystore" 2>/dev/null || [[ -f "$keystore" ]]
 fi
-"$tools/apksigner" sign --ks "$keystore" --ks-key-alias monitorswitch \
-    --ks-pass pass:android --key-pass pass:android --out "$work/MonitorSwitchBLE.apk" "$work/aligned.apk"
+"$tools/apksigner" sign --ks "$keystore" --ks-key-alias "$ks_alias" \
+    --ks-pass "pass:$ks_pass" --key-pass "pass:$key_pass" --out "$work/MonitorSwitchBLE.apk" "$work/aligned.apk"
 "$tools/apksigner" verify --verbose "$work/MonitorSwitchBLE.apk"
+chmod 644 "$work/MonitorSwitchBLE.apk"
 mv "$work/MonitorSwitchBLE.apk" build/MonitorSwitchBLE.apk
 echo "构建完成：$PWD/build/MonitorSwitchBLE.apk"

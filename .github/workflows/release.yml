@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: Existing release tag (for example macos-v1.2.0)
+        description: Existing release tag (for example macos-v1.3.1)
         required: true
         type: string
 
@@ -17,7 +17,67 @@ permissions:
   contents: write
 
 jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+
+      - name: Verify release version
+        shell: bash
+        run: |
+          VERSION="$(tr -d '\r\n' < VERSION.txt)"
+          TAG_VERSION="${RELEASE_TAG#macos-}"
+          test "${TAG_VERSION#v}" = "$VERSION"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Ensure Android SDK 34 platform and build-tools
+        shell: bash
+        run: |
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME}}"
+          SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -f "$SDK/platforms/android-34/android.jar" || ! -x "$SDK/build-tools/34.0.0/apksigner" ]]; then
+            (set +o pipefail; yes | "$SDKMANAGER" --sdk_root="$SDK" "platforms;android-34" "build-tools;34.0.0" >/dev/null)
+          fi
+          test -f "$SDK/platforms/android-34/android.jar"
+          test -x "$SDK/build-tools/34.0.0/apksigner"
+
+      - name: Build MonitorSwitchBLE APK
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
+        run: |
+          if [[ -n "$ANDROID_KEYSTORE_BASE64" ]]; then
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/monitorswitch.jks"
+            export ANDROID_KEYSTORE_PATH="$RUNNER_TEMP/monitorswitch.jks"
+          fi
+          ./android/build-apk.sh
+          cp "android/build/MonitorSwitchBLE.apk" "MonitorSwitchBLE-${VERSION}.apk"
+          shasum -a 256 "MonitorSwitchBLE-${VERSION}.apk" > "MonitorSwitchBLE-${VERSION}-SHA256SUMS.txt"
+          shasum -a 256 -c "MonitorSwitchBLE-${VERSION}-SHA256SUMS.txt"
+
+      - name: Upload APK release assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-ble-apk
+          path: |
+            MonitorSwitchBLE-*.apk
+            MonitorSwitchBLE-*-SHA256SUMS.txt
+          if-no-files-found: error
+
   release:
+    needs: [build-apk]
     runs-on: macos-15
     timeout-minutes: 15
     steps:
@@ -54,6 +114,11 @@ jobs:
           shasum -a 256 "MonitorSwitch-${VERSION}-macOS.zip" > "MonitorSwitch-${VERSION}-macOS-SHA256SUMS.txt"
           shasum -a 256 -c "MonitorSwitch-${VERSION}-macOS-SHA256SUMS.txt"
 
+      - name: Download APK release assets
+        uses: actions/download-artifact@v4
+        with:
+          name: android-ble-apk
+
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
@@ -62,13 +127,19 @@ jobs:
           files: |
             MonitorSwitch-*-macOS.zip
             MonitorSwitch-*-macOS-SHA256SUMS.txt
+            MonitorSwitchBLE-*.apk
+            MonitorSwitchBLE-*-SHA256SUMS.txt
           fail_on_unmatched_files: true
           generate_release_notes: true
           body: |
             macOS ${{ env.VERSION }} 更新：
-            - 新增低功耗蓝牙（BLE）断网控制模式与显示器端侧载 APK（`android/`），首次经 ADB 安装授权后可关闭显示器 Wi-Fi，通过 Core Bluetooth 无弹窗直连并控制信号源、背光、音量与静音（原无线 ADB 模式完整保留，可在设置中切换）。
-            - 新增接管键盘音量键与原生风格悬浮音量 HUD（慢按 ±1、快按/长按加速至 ±2 / ±5，按住 ⌥ Option 临时调节系统音量）。
-            - 优化音量按键停手防抖与多轮校验机制，并改善深色模式下的面板对比度与视觉细节。
+            - GitHub Release 现直接附带显示器端蓝牙服务包 `MonitorSwitchBLE-${{ env.VERSION }}.apk`，用户可直接下载并通过 U 盘或任意电视安装工具侧载到显示器。
+            - 显示器端 APK 首次打开自动引导请求蓝牙权限，并内置遥控器友好的状态页、配对 Token 展示，以及无障碍保活 / 电池优化快捷设置入口（无需命令行或 ADB 即可启用蓝牙断网控制）。
+            - 完整支持低功耗蓝牙（BLE）断网控制信号源、背光、音量与静音，同时保留原无线 ADB 模式可在设置中切换。
 
-            下载 macOS ZIP，解压后将 MonitorSwitch.app 拖入「应用程序」文件夹。
-            适用于 macOS 13 及以上的 Apple Silicon Mac。蓝牙模式需先在显示器端运行一次 `android/install-apk.sh` 安装配套 APK；ADB 模式仍需本机安装 Android platform-tools 并在显示器上开启网络 ADB 调试。
+            **快速使用（蓝牙断网模式）：**
+            1. 下载 `MonitorSwitchBLE-${{ env.VERSION }}.apk`，用 U 盘或任意侧载工具安装到显示器并打开一次，使用遥控器允许蓝牙权限（默认 Token：`MonitorSwitchBLE`）。
+            2. 下载 `MonitorSwitch-${{ env.VERSION }}-macOS.zip`，解压后将 `MonitorSwitch.app` 拖入「应用程序」文件夹并打开。
+            3. 在 MonitorSwitch「设置…」中将连接方式切为「蓝牙」即可自动连接，之后显示器可关闭 Wi-Fi 断网使用。
+
+            适用于 macOS 13 及以上的 Apple Silicon Mac。如需更强的待机无障碍保活，也可在显示器无障碍设置中开启「MonitorSwitch BLE」或使用仓库内的 `android/install-apk.sh`。
