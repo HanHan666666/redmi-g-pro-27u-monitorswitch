@@ -39,8 +39,10 @@ final class MonitorController {
     private static final String STANDBY_MASK_VALUE = "-134250497";
     private static final long STANDBY_INTERVAL_MS = 10 * 60_000L;
     private static final int SOURCE_POLL_MS = 100;
-    private static final int SOURCE_TVSERVICE_WAIT_MS = 1200;
+    private static final int SOURCE_REUSE_WAIT_MS = 1500;
+    private static final int SOURCE_TVSERVICE_WAIT_MS = 900;
     private static final int SOURCE_ACTIVITY_WAIT_MS = 2400;
+    private static final int SOURCE_CONFIRMATION_BUDGET_MS = 4400;
 
     private final Context context;
     private final AudioManager audio;
@@ -119,22 +121,33 @@ final class MonitorController {
 
     // MARK: 切源
 
-    // Keep both confirmation windows within the BLE clients' five-second command deadline.
+    // Bound all attempts by a shared deadline so the BLE client still receives a reply.
     String switchSource(int id) {
         if (!isSource(id)) return "invalid_argument";
         if (setting(LAST_SOURCE) == id) return null;
-        boolean submitted = launchSourceThroughTvService(id);
-        if (submitted && waitForSource(id, SOURCE_TVSERVICE_WAIT_MS)) return null;
-        // Some firmware acknowledges the Binder transaction without starting the player.
-        // Retry through the exported activity and still require the device to confirm the selection.
-        if (launchSourceActivity(id)) {
-            return waitForSource(id, SOURCE_ACTIVITY_WAIT_MS) ? null : "not_applied";
+        long deadline = SystemClock.elapsedRealtime() + SOURCE_CONFIRMATION_BUDGET_MS;
+        // The system player is singleTask: normally it handles the new input in onNewIntent.
+        // Avoid rebuilding its task while the current input is still visible.
+        boolean activitySubmitted = launchSourceActivity(id, false);
+        if (activitySubmitted && waitForSource(id, SOURCE_REUSE_WAIT_MS, deadline)) {
+            Log.i(TAG, "信号源已切换（复用播放器）：" + id);
+            return null;
         }
-        return submitted ? "not_applied" : "unsupported";
+        if (setting(LAST_SOURCE) == id) return null;
+        Log.i(TAG, "复用播放器未确认切换，尝试兼容路径：" + id);
+        boolean submitted = launchSourceThroughTvService(id);
+        if (submitted && waitForSource(id, SOURCE_TVSERVICE_WAIT_MS, deadline)) return null;
+        // Some firmware acknowledges the Binder transaction without starting the player.
+        // Rebuild the player's task only if neither earlier attempt applied the input.
+        if (setting(LAST_SOURCE) == id) return null;
+        if (SystemClock.elapsedRealtime() < deadline && launchSourceActivity(id, true)) {
+            return waitForSource(id, SOURCE_ACTIVITY_WAIT_MS, deadline) ? null : "not_applied";
+        }
+        return activitySubmitted || submitted ? "not_applied" : "unsupported";
     }
 
-    private boolean waitForSource(int id, int timeoutMs) {
-        long deadline = SystemClock.elapsedRealtime() + timeoutMs;
+    private boolean waitForSource(int id, int timeoutMs, long commandDeadline) {
+        long deadline = Math.min(commandDeadline, SystemClock.elapsedRealtime() + timeoutMs);
         while (true) {
             if (setting(LAST_SOURCE) == id) return true;
             long remaining = deadline - SystemClock.elapsedRealtime();
@@ -153,11 +166,12 @@ final class MonitorController {
                 "-f", "0x10000000");
     }
 
-    private boolean launchSourceActivity(int id) {
+    private boolean launchSourceActivity(int id, boolean rebuildTask) {
         Intent intent = new Intent(TV_PLAYER + ".EXTSRC_PLAY")
                 .setClassName(TV_PLAYER, TV_PLAYER + ".ExternalSourceActivity")
                 .putExtra("input", id)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        if (rebuildTask) intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK);
         try {
             context.startActivity(intent);
             return true;

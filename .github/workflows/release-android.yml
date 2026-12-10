@@ -6,12 +6,13 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: Existing Android release tag (for example android-v1.3.2)
-        required: true
+        description: Existing Android release tag (leave empty to build an installable preview)
+        required: false
         type: string
 
 env:
   RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+  BUILD_PREVIEW: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag == '' }}
 
 permissions:
   contents: write
@@ -26,27 +27,38 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Verify Android tag
+        if: env.BUILD_PREVIEW != 'true'
         shell: bash
         run: |
           [[ "$RELEASE_TAG" =~ ^android-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           echo "VERSION=${RELEASE_TAG#android-v}" >> "$GITHUB_ENV"
 
       - uses: actions/checkout@v4
+        if: env.BUILD_PREVIEW != 'true'
         with:
           ref: refs/tags/${{ env.RELEASE_TAG }}
+
+      - uses: actions/checkout@v4
+        if: env.BUILD_PREVIEW == 'true'
 
       - name: Verify Android version
         shell: bash
         run: |
-          python3 - "$VERSION" <<'PY'
+          version="$(python3 - "${VERSION:-}" <<'PY'
+          import re
           import sys
           import xml.etree.ElementTree as ET
 
           manifest = ET.parse('android/AndroidManifest.xml').getroot()
           version = manifest.attrib['{http://schemas.android.com/apk/res/android}versionName']
-          if version != sys.argv[1]:
+          if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version):
+              sys.exit(f'Invalid Android versionName: {version}')
+          if sys.argv[1] and version != sys.argv[1]:
               sys.exit(f'Android versionName {version} does not match tag version {sys.argv[1]}')
+          print(version)
           PY
+          )"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
 
       - uses: actions/setup-java@v4
         with:
@@ -112,7 +124,19 @@ jobs:
           sha256sum "$apk" > "$checksums"
           sha256sum --check "$checksums"
 
+      - name: Upload signed preview
+        if: env.BUILD_PREVIEW == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: MonitorSwitchBLE-${{ env.VERSION }}-preview
+          path: |
+            MonitorSwitchBLE-${{ env.VERSION }}.apk
+            MonitorSwitchBLE-${{ env.VERSION }}-SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Publish APK release
+        if: env.BUILD_PREVIEW != 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.RELEASE_TAG }}
