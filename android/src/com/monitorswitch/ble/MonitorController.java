@@ -38,7 +38,9 @@ final class MonitorController {
     private static final String STANDBY_MASK = "persist.appcontrol_w_mask";
     private static final String STANDBY_MASK_VALUE = "-134250497";
     private static final long STANDBY_INTERVAL_MS = 10 * 60_000L;
-    private static final int SOURCE_POLLS = 12;
+    private static final int SOURCE_POLL_MS = 100;
+    private static final int SOURCE_TVSERVICE_WAIT_MS = 1200;
+    private static final int SOURCE_ACTIVITY_WAIT_MS = 2400;
 
     private final Context context;
     private final AudioManager audio;
@@ -117,34 +119,45 @@ final class MonitorController {
 
     // MARK: 切源
 
+    // Keep both confirmation windows within the BLE clients' five-second command deadline.
     String switchSource(int id) {
         if (!isSource(id)) return "invalid_argument";
         if (setting(LAST_SOURCE) == id) return null;
-        if (!launchSource(id)) return "unsupported";
-        // 与 AppState.swift 一致：等系统把 hdmi.last.source 写完（最多约 1.2s）。
-        for (int attempt = 0; attempt < SOURCE_POLLS; attempt++) {
-            if (setting(LAST_SOURCE) == id) return null;
-            SystemClock.sleep(100);
+        boolean submitted = launchSourceThroughTvService(id);
+        if (submitted && waitForSource(id, SOURCE_TVSERVICE_WAIT_MS)) return null;
+        // Some firmware acknowledges the Binder transaction without starting the player.
+        // Retry through the exported activity and still require the device to confirm the selection.
+        if (launchSourceActivity(id)) {
+            return waitForSource(id, SOURCE_ACTIVITY_WAIT_MS) ? null : "not_applied";
         }
-        return "not_applied";
+        return submitted ? "not_applied" : "unsupported";
     }
 
-    private boolean launchSource(int id) {
-        if (TvServiceBridge.isAvailable()) {
-            // 与 Toolbox 相同的顺序：先停播放器再拉起目标源，避免停在原 Activity 上。
-            TvServiceBridge.runArgs("am", "force-stop", TV_PLAYER);
-            if (TvServiceBridge.runArgs("am", "start",
-                    "-a", TV_PLAYER + ".EXTSRC_PLAY",
-                    "-n", TV_PLAYER + "/.ExternalSourceActivity",
-                    "--ei", "input", Integer.toString(id),
-                    "-f", "0x10000000")) {
-                return true;
-            }
+    private boolean waitForSource(int id, int timeoutMs) {
+        long deadline = SystemClock.elapsedRealtime() + timeoutMs;
+        while (true) {
+            if (setting(LAST_SOURCE) == id) return true;
+            long remaining = deadline - SystemClock.elapsedRealtime();
+            if (remaining <= 0) return false;
+            SystemClock.sleep(Math.min(remaining, SOURCE_POLL_MS));
         }
+    }
+
+    private boolean launchSourceThroughTvService(int id) {
+        if (!TvServiceBridge.isAvailable()) return false;
+        TvServiceBridge.runArgs("am", "force-stop", TV_PLAYER);
+        return TvServiceBridge.runArgs("am", "start",
+                "-a", TV_PLAYER + ".EXTSRC_PLAY",
+                "-n", TV_PLAYER + "/.ExternalSourceActivity",
+                "--ei", "input", Integer.toString(id),
+                "-f", "0x10000000");
+    }
+
+    private boolean launchSourceActivity(int id) {
         Intent intent = new Intent(TV_PLAYER + ".EXTSRC_PLAY")
                 .setClassName(TV_PLAYER, TV_PLAYER + ".ExternalSourceActivity")
                 .putExtra("input", id)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
         try {
             context.startActivity(intent);
             return true;

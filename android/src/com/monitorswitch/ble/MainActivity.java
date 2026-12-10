@@ -79,7 +79,7 @@ public final class MainActivity extends Activity {
         grantButton = makeButton("授权蓝牙与通知权限", gap, v -> requestMissingPermissions());
         root.addView(grantButton);
 
-        root.addView(makeButton("打开无障碍设置（可选，增强待机保活）", gap, v -> openAccessibilitySettings()));
+        root.addView(makeButton("打开无障碍设置（后台切源与待机保活）", gap, v -> openAccessibilitySettings()));
         root.addView(makeButton("打开电池优化设置（可选，防止杀后台）", gap, v -> openBatterySettings()));
         root.addView(makeButton("重新检测并启动蓝牙服务", gap, v -> {
             BleControlService.requestCheck(this);
@@ -191,7 +191,7 @@ public final class MainActivity extends Activity {
         sb.append("蓝牙服务：").append(BleControlService.status).append('\n');
         sb.append("配对 Token：").append(token(this)).append('\n');
         sb.append("蓝牙权限：").append(btReady ? "已授权" : "未授权（请点击下方按钮允许）").append('\n');
-        sb.append("无障碍保活：").append(accEnabled ? "已开启" : "未开启（可选）").append('\n');
+        sb.append("无障碍服务：").append(accEnabled ? "已开启" : "未开启（若后台切源失败，请开启）").append('\n');
         sb.append("电池优化：").append(batteryExempt ? "已忽略省电限制" : "默认（可选关闭）").append("\n\n");
         if (btReady) {
             sb.append("蓝牙就绪后可直接切回电脑画面（可关闭显示器 Wi-Fi），在 Mac 端设置中选择「蓝牙」并核对上方 Token 即可自动连接。");

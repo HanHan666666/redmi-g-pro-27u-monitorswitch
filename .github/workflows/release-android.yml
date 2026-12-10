@@ -123,9 +123,9 @@ jobs:
             MonitorSwitchBLE-${{ env.VERSION }}-SHA256SUMS.txt
           fail_on_unmatched_files: true
           body: |
-            修复显示器的背光通过遥控器、无线 ADB 或其他控制方式修改后，蓝牙刷新仍返回旧值的问题。蓝牙客户端每次请求状态时，显示器端都会重新读取当前背光设置。背光写入和蓝牙协议保持兼容。
+            修复部分显示器固件在收到蓝牙切源指令后没有实际切换的问题。APK 会等待显示器确认，未切换时通过系统播放器入口重试。如果后台切源仍被系统拦住，请在显示器的 MonitorSwitch BLE 页面打开无障碍设置，并启用 MonitorSwitch BLE 服务。
 
-            下载 `MonitorSwitchBLE-${{ env.VERSION }}.apk` 并安装到显示器。签名相同的旧版可直接覆盖；此前随 macOS 1.3.1 发布的 APK 使用临时签名，需先卸载旧 APK 再安装，并重新授权。若曾自定义蓝牙 Token，请先记录。
+            下载 `MonitorSwitchBLE-${{ env.VERSION }}.apk` 并安装到显示器。Android 独立发布的 1.3.2 可直接覆盖；此前随 macOS 1.3.1 发布的 APK 若签名不同，需先卸载旧 APK 再安装，并重新授权。若曾自定义蓝牙 Token，请先记录。
 
             APK 签名证书 SHA-256：`${{ steps.apk.outputs.signer }}`
 
