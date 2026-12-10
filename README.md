@@ -4,17 +4,17 @@
 | :---: | :---: |
 | <img src="screenshot-macos-v1.2.0.png" alt="MonitorSwitch 1.2.0 macOS 菜单栏面板" width="360"> | <img src="screenshot-windows.png" alt="MonitorSwitch Windows 11 托盘面板" width="360"> |
 
-> A lightweight macOS menu bar app and Windows system-tray app for the **Redmi G Pro 27U smart monitor** (2025 & 2026): switch input sources, adjust backlight and volume over **Bluetooth (BLE) offline mode** (macOS + companion sideloaded APK, monitor Wi-Fi can stay off) or **wireless ADB** (zero monitor-side installation).
+> A lightweight macOS menu bar app and Windows system-tray app for the **Redmi G Pro 27U smart monitor** (2025 & 2026): switch input sources, adjust backlight and volume over **Bluetooth (BLE) offline mode** (with the companion APK on the monitor) or **wireless ADB** (zero monitor-side installation).
 
-在 macOS 菜单栏 / Windows 桌面托盘中一键切换 Redmi G Pro 27U 智能显示器的**信号源**（DP / HDMI 1 / HDMI 2 / USB-C）、调节**背光**和**音量**。macOS 支持**低功耗蓝牙（BLE）断网控制**（配合显示器端轻量 APK，显示器可彻底关闭 Wi-Fi 使用），同时 macOS / Windows 均完整支持免装显示器端应用的**无线 ADB** 模式。
+在 macOS 菜单栏 / Windows 桌面托盘中一键切换 Redmi G Pro 27U 智能显示器的**信号源**（DP / HDMI 1 / HDMI 2 / USB-C）、调节**背光**和**音量**。两端都支持**低功耗蓝牙（BLE）断网控制**（配合显示器端 APK），也都可以使用免装显示器端应用的**无线 ADB**。
 
-> **推荐优先使用蓝牙模式（macOS）**：相比每次操作都需要拉起 `adb` 进程并走局域网的无线 ADB，蓝牙模式基于 BLE 长连接，延迟更低、性能更好、调音量和切源更跟手，且显示器可以彻底断网运行，连接也更稳定。
+> **推荐优先使用蓝牙模式**：通过 BLE 长连接直接控制显示器，调节音量和切源时无需启动 `adb`，显示器的 Wi-Fi 可以保持关闭。
 
 | 平台 | 实现 | 入口 / 角色 |
 |---|---|---|
 | macOS | SwiftUI 菜单栏应用（`macos/Sources/`，按 Core / App 分层） | 菜单栏图标（支持蓝牙 BLE / 无线 ADB 双通道） |
-| Windows | **C++ / C++/WinRT + WinUI 3** 原生桌面应用 | 桌面右下角托盘图标（无线 ADB） |
-| Android（显示器端） | 纯 Java 轻量侧载 APK（`android/`，包名 `com.monitorswitch.ble`，零第三方依赖） | BLE GATT 后台服务（供 macOS 蓝牙断网模式直连） |
+| Windows | **C++ / C++/WinRT + WinUI 3** 原生桌面应用 | 桌面右下角托盘图标（支持蓝牙 BLE / 无线 ADB 双通道） |
+| Android（显示器端） | 纯 Java 轻量侧载 APK（`android/`，包名 `com.monitorswitch.ble`，零第三方依赖） | BLE GATT 后台服务（供 macOS 和 Windows 直连） |
 
 ## 兼容性
 
@@ -29,7 +29,7 @@
 
 macOS 与 Windows 两端功能对齐：
 
-- 🔵 **蓝牙（BLE）断网控制（macOS）**：配合显示器端 `MonitorSwitchBLE.apk`，基于 Core Bluetooth 无系统配对弹窗直连 + 应用层 Token 鉴权，自动重连；安装并授权后显示器可彻底关闭 Wi-Fi 断网使用，响应更快更稳，且仍可在设置中随时切回无线 ADB 模式
+- 🔵 **蓝牙（BLE）断网控制**：macOS 用 Core Bluetooth，Windows 用系统 BLE GATT API。两端都直连同一个 `MonitorSwitchBLE.apk`，使用 Token 鉴权和自动重连，无需预先在系统蓝牙设置中配对。可在应用设置中随时切回无线 ADB。
 - 🖥 一键切换信号源：DP / HDMI 1 / HDMI 2 / USB-C，当前源实时打勾
 - 🔆 背光拖动条（1–100）——寄存器直写 `g_disp__disp_back_light` + `PIC_MODE_CHANGED` 广播刷新 + settings 记账，松手即时生效（与 Mimonitor_Toolbox 同款三步）
 - 🔊 音量拖动条（0–100）+ 静音按钮——**一步到位**：蓝牙模式优先本机 `AudioManager` 直调、异常回退 `VolDirectTool`；ADB 模式经自研 `VolDirectTool` 以 system 身份直调 `AudioManager.setStreamVolume`（与小爱同学同一条生效路径），瞬时生效，异常时自动回退 keyevent 步进
@@ -56,13 +56,14 @@ Windows 版额外的桌面平台适配：
 
 ### 显示器端蓝牙 APK（Android，可选）
 
-- 仅在使用 macOS 蓝牙断网模式时需要；可直接在 [Releases](https://github.com/HanHan666666/redmi-g-pro-27u-monitorswitch/releases) 下载预编译签名包 `MonitorSwitchBLE-*.apk`
+- 仅在使用蓝牙模式时需要；可直接在 [Releases](https://github.com/HanHan666666/redmi-g-pro-27u-monitorswitch/releases) 下载预编译签名包 `MonitorSwitchBLE-*.apk`
 - 从源码自行构建需要 JDK 21 + Android SDK 命令行工具（`platforms;android-34`、`build-tools;34.0.0`），无需 Android Studio 或 Gradle
 
 ### Windows
 
 - Windows 10 1809（17763）或更高 / Windows 11，x64
-- 本机装有 adb（Android platform-tools）。程序会自动在 PATH、`%LOCALAPPDATA%\Android\Sdk\platform-tools`、Scoop、Chocolatey、WinGet、`C:\platform-tools` 等位置查找
+- **蓝牙模式**：电脑有支持 BLE 的蓝牙适配器，显示器端装有上述 APK；电脑无需安装 `adb`。
+- **无线 ADB 模式**：电脑装有 `adb`（Android platform-tools）。程序会自动在 PATH、`%LOCALAPPDATA%\Android\Sdk\platform-tools`、Scoop、Chocolatey、WinGet、`C:\platform-tools` 等位置查找。
 - 运行**不需要**安装 Windows App SDK 运行时（构建产物为自包含部署）
 - 从源码构建需要 Visual Studio 2022（「使用 C++ 的桌面开发」工作负载）+ Windows 11 SDK 10.0.22621
 
@@ -99,7 +100,7 @@ macOS 版本号由根目录的 `VERSION.txt` 管理。推送 `macos-v1.3.1` 这�
 
 从 [Releases](https://github.com/HanHan666666/redmi-g-pro-27u-monitorswitch/releases) 下载 `MonitorSwitch-*-Windows-x64-Setup.exe` 安装。安装程序按当前用户安装，创建开始菜单入口，并支持卸载；无需管理员权限。也可下载 `Windows-x64.zip`，解压后运行 `MonitorSwitch.exe`。
 
-安装包和便携包均包含 Windows App SDK 与 Visual C++ 运行库。ADB 仍需单独安装（见「要求」）。
+安装包和便携包均包含 Windows App SDK 与 Visual C++ 运行库。仅在使用无线 ADB 模式时需要另装 `adb`。
 
 从源码构建：
 
@@ -120,17 +121,17 @@ cd windows
 
 打包产物位于 `windows\dist\`：安装程序、便携 ZIP、SHA-256 校验文件。发布流程会验证安装、覆盖安装、WinUI 面板启动与卸载。
 
-GitHub Actions 在推送 `main`、提交 Windows 相关 PR 或手动运行时自动构建，包可从 Actions 的 Artifacts 下载。推送 `windows-v1.1.0` 这样的标签会自动创建 Windows Release；`v*` 标签同时触发原有 macOS 发布流程。
+GitHub Actions 在 Windows 相关变更推送到 `main`、提交 PR 或手动运行时自动构建。推送与 `windows/VERSION.txt` 匹配的标签（如 `windows-v1.4.0`）会单独发布 Windows 安装包。
 
 应用图标由 `python windows\tools\make_icon.py` 生成（仓库已包含生成好的 `AppIcon.ico`，只有想改图标时才需要重跑）。
 
 ## 使用
 
-### 方式一：蓝牙断网模式（推荐，macOS）
+### 方式一：蓝牙断网模式（推荐，macOS / Windows）
 
 1. 从 [Releases](https://github.com/HanHan666666/redmi-g-pro-27u-monitorswitch/releases) 下载 `MonitorSwitchBLE-*.apk`，用 U 盘或任意侧载工具安装到显示器；
 2. 在显示器上打开一次 **MonitorSwitch BLE**，用遥控器允许蓝牙权限（界面会显示服务状态与默认 Token：`MonitorSwitchBLE`；界面也内置了无障碍保活与电池优化快捷入口，可按需开启增强待机保活，或改用 `./android/install-apk.sh <显示器IP>` 一次性自动配置）；
-3. 切回 Mac，打开 `MonitorSwitch.app`，允许蓝牙权限并在「设置…」中将连接方式切为 **蓝牙**（确认 Token 一致）即可自动连接；
+3. 切回电脑，在 MonitorSwitch「设置…」中选择 **蓝牙**，填入显示器上看到的 Token，点击「保存」或「重连」。Windows 需要打开系统蓝牙；macOS 如提示蓝牙权限，请允许；
 4. 连接成功后可以直接**关闭显示器 Wi-Fi 彻底断网**，日常全部走低功耗蓝牙控制。
 
 ### 方式二：无线 ADB 模式（macOS / Windows，免装显示器端应用）
@@ -195,7 +196,7 @@ settings get global mitv.tvplayer.hdmi.last.source
 #   settings put global picture_backlight / xiaomi_picture_backlight <N>
 ```
 
-**蓝牙断网链路（macOS）**：Mac 端通过 Core Bluetooth 扫描自定义 GATT Service UUID（`7E3A0001-9B4C-4F12-A8D5-6C1E2B3A4D00`），无系统蓝牙配对弹窗直连并通过应用层 `AUTH <token>` 鉴权后下发单行指令；显示器端侧载 APK（`com.monitorswitch.ble`）在本地直接执行 `AudioManager` 或通过本机 `TvService` Binder 触发切源、背光寄存器直写与音量直写，再经 GATT Notify 回传真实状态，全程无需局域网和 Wi-Fi。
+**蓝牙断网链路**：macOS 和 Windows 扫描同一个 GATT 服务（`7E3A0001-9B4C-4F12-A8D5-6C1E2B3A4D00`），通过 `AUTH <token>` 鉴权后下发单行指令；显示器端 APK（`com.monitorswitch.ble`）用本机 Android API 完成切源、背光和音量操作，再经 GATT Notify 返回实际状态，全程无需局域网和 Wi-Fi。
 
 注意：这台固件上存在「写账不动物件」的坑——`media_session --set` 返回成功但**不会真正改音量**（假成功；shell 直写通道被阉，连借 system uid 走 `cmd` 也会因 AppOps 包归属校验抛异常）；背光只写 `settings put` 也**不会改变实际亮度**，必须走寄存器直写。本项目已替你踩过这些坑。
 

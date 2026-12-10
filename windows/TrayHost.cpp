@@ -18,6 +18,7 @@ namespace
     constexpr UINT_PTR FirstRunTimer = 2;
     constexpr UINT_PTR PublishRetryTimer = 3;
     constexpr UINT_PTR UiExitTimer = 4;
+    constexpr UINT_PTR BluetoothTimer = 5;
     constexpr ULONGLONG UiStartupTimeoutMs = 15000;
 
 
@@ -74,12 +75,12 @@ namespace
             state = std::make_shared<AppState>([queue = callbacks](auto callback) { queue->Post(std::move(callback)); });
             state->AddChangeHandler([this] { Changed(); });
             state->OnVolumeKeyFeedback = [this] { Show(View::Hud); };
+            state->OnBluetoothDeadlineChanged = [this] { ArmBluetoothTimer(); };
             if (Config::CaptureVolumeKeys().value_or(false) && !SetCapture(true))
                 Log::Line(L"Volume key listener could not start");
-            Changed();
             SetTimer(tray.Window(), PollTimer, 10000, nullptr);
-            if (!Config::DeviceAddress()) SetTimer(tray.Window(), FirstRunTimer, 800, nullptr);
-            state->Refresh();
+            if (!Config::DeviceAddress() && !Config::HasSavedMode()) SetTimer(tray.Window(), FirstRunTimer, 800, nullptr);
+            state->DeviceChanged();
             Log::Line(L"tray installed");
 
             if (PreviewEnabled(L"MONITORSWITCH_NO_AUTO_HIDE")) Show(View::Panel);
@@ -94,6 +95,7 @@ namespace
                 DispatchMessageW(&msg);
             }
             keys.Stop();
+            state->StopBluetooth();
             callbacks->Close();
             if (child)
             {
@@ -151,10 +153,16 @@ namespace
                 host.state->Refresh(true);
                 return 0;
             }
+            if (msg == WM_TIMER && w == BluetoothTimer)
+            {
+                KillTimer(hwnd, BluetoothTimer);
+                host.state->TickBluetooth();
+                return 0;
+            }
             if (msg == WM_TIMER && w == FirstRunTimer)
             {
                 KillTimer(hwnd, FirstRunTimer);
-                if (!Config::DeviceAddress()) host.Show(View::Settings);
+                if (!Config::DeviceAddress() && !Config::HasSavedMode()) host.Show(View::Settings);
                 return 0;
             }
             if (msg == WM_TIMER && w == PublishRetryTimer)
@@ -226,7 +234,14 @@ namespace
             keys.SetCapture(capture && state->CanCaptureVolumeKeys());
             TrayVisualState visual = TrayVisualState::NotConfigured;
             std::wstring tooltip = L"MonitorSwitch · 未配置设备地址";
-            if (state->AdbMissing())
+            if (state->Bluetooth())
+            {
+                auto snapshot = state->Snapshot();
+                visual = snapshot.online ? TrayVisualState::Online : TrayVisualState::Offline;
+                tooltip = L"MonitorSwitch · " + Ble::Detail(snapshot.bleStatus, snapshot.bleError, snapshot.bleCommand);
+                if (snapshot.online) tooltip += L" · 当前: " + state->CurrentSourceName();
+            }
+            else if (state->AdbMissing())
             {
                 visual = TrayVisualState::AdbMissing;
                 tooltip = L"MonitorSwitch · 未找到 adb，请安装 platform-tools";
@@ -240,6 +255,17 @@ namespace
             }
             tray.SetVisualState(visual, tooltip);
             QueuePublish();
+        }
+
+        void ArmBluetoothTimer()
+        {
+            auto due = state->BluetoothDeadline();
+            if (due == Ble::Client::Clock::time_point::max()) KillTimer(tray.Window(), BluetoothTimer);
+            else
+            {
+                auto delay = std::chrono::ceil<std::chrono::milliseconds>(due - Ble::Client::Clock::now()).count();
+                SetTimer(tray.Window(), BluetoothTimer, static_cast<UINT>(std::max<int64_t>(1, delay)), nullptr);
+            }
         }
 
         void QueuePublish()

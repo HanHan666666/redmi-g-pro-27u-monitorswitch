@@ -1,6 +1,7 @@
 #pragma once
 
 #include <windows.h>
+#include "BleProtocol.h"
 
 // The tray is the sole owner of device state. Only fixed-size values cross
 // the process boundary. Window handles below identify the current UI session.
@@ -29,5 +30,9 @@ namespace TrayProtocol
         bool adbMissing{};
         bool configured{};
         bool muted{};
+        bool bluetooth{};
+        Ble::Status bleStatus{};
+        Ble::Error bleError{};
+        Ble::Command bleCommand{};
     };
 }

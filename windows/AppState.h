@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "TrayProtocol.h"
+#include "BleClient.h"
 #include "VolumeKeyPolicy.h"
 #include "VolumeSyncQueue.h"
 
@@ -41,6 +42,11 @@ public:
 
     void Refresh(bool fromTimer = false);
     void DeviceChanged();
+    void StopBluetooth();
+    bool Bluetooth() const { return m_bluetooth; }
+    void TickBluetooth();
+    Ble::Client::Clock::time_point BluetoothDeadline() const;
+    std::function<void()> OnBluetoothDeadlineChanged;
     void HandleVolumeKey(VolumeKeyAction action);
     void ResetVolumeAcceleration() { m_volumeAccelerator.Reset(); }
     std::function<void()> OnVolumeKeyFeedback;
@@ -56,7 +62,16 @@ public:
 
 private:
     void Post(std::function<void()> callback);
-    void PollOnce(bool needDeploy, uint64_t volumeRevision);
+    void PollOnce(bool needDeploy, uint64_t volumeRevision, uint64_t connection);
+    void StartBluetooth();
+    void BluetoothStatus(Ble::Status status);
+    void RefreshBluetooth(Ble::Error retainedError = {}, Ble::Command command = {});
+    void SendBluetooth(Ble::Command command, int value, Ble::Client::Completion completion);
+    void ApplyBluetoothState(Ble::Response const& response);
+    void RecordBluetoothAudio(std::optional<Ble::Response> const& response);
+    void ReconcileBluetoothAudio();
+    void FlushBluetoothVolume();
+    void CancelBluetoothVolume();
     void ApplyVolume(int target, std::chrono::milliseconds debounce = {});
     void EnqueueVolume(int target, std::chrono::milliseconds debounce);
     void Notify();
@@ -87,4 +102,15 @@ private:
     std::chrono::steady_clock::time_point m_backlightHoldUntil{};
 
     std::atomic<bool> m_polling{ false };
+    std::atomic<uint64_t> m_connection{ 0 };
+    bool m_bluetooth{};
+    Ble::Status m_bleStatus{};
+    Ble::Error m_bleError{};
+    Ble::Command m_bleCommand{};
+    std::shared_ptr<Ble::Client> m_ble;
+    std::optional<int> m_confirmedBleVolume, m_pendingBleVolume;
+    bool m_confirmedBleMuted{}, m_bleVolumeInFlight{}, m_bleStateInFlight{}, m_bleBacklightInFlight{};
+    unsigned m_bleMutePending{};
+    uint64_t m_bleAudioRevision{}, m_bleBacklightRevision{};
+    Ble::Client::Clock::time_point m_bleVolumeDue = Ble::Client::Clock::time_point::max();
 };

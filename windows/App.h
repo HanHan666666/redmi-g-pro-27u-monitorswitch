@@ -39,5 +39,6 @@ private:
     std::unique_ptr<MainWindow> m_panel;
     std::unique_ptr<SettingsWindow> m_settings;
     std::unique_ptr<VolumeHud> m_hud;
+    bool m_hudPreview{};
     winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer m_lifetime{ nullptr };
 };

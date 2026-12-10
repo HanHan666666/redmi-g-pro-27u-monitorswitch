@@ -247,6 +247,7 @@ ProcResult Adb::Run(std::wstring const& executable, std::vector<std::wstring> co
 
 std::optional<ProcResult> Adb::Exec(std::vector<std::wstring> const& arguments, int timeoutMs)
 {
+    if (Config::Mode() != Config::ConnectionMode::Adb) return std::nullopt;
     auto binary = Binary();
     auto address = Config::DeviceAddress();
     if (!binary || !address)
@@ -261,11 +262,13 @@ std::optional<ProcResult> Adb::Exec(std::vector<std::wstring> const& arguments, 
     full.insert(full.end(), arguments.begin(), arguments.end());
 
     std::lock_guard<std::mutex> lock(g_ioMutex);
+    if (Config::Mode() != Config::ConnectionMode::Adb) return std::nullopt;
     return Run(*binary, full, timeoutMs);
 }
 
 bool Adb::Connect()
 {
+    if (Config::Mode() != Config::ConnectionMode::Adb) return false;
     auto binary = Binary();
     auto address = Config::DeviceAddress();
     if (!binary || !address)
@@ -274,6 +277,7 @@ bool Adb::Connect()
     }
 
     std::lock_guard<std::mutex> lock(g_ioMutex);
+    if (Config::Mode() != Config::ConnectionMode::Adb) return false;
     Run(*binary, { L"connect", *address }, 3000);
     auto state = Run(*binary, { L"-s", *address, L"get-state" }, 3000);
     return state.output == L"device";

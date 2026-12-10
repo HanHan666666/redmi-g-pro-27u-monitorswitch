@@ -47,6 +47,7 @@ $startInfo.UseShellExecute = $false
 $startInfo.CreateNoWindow = $true
 $startInfo.Environment['MONITORSWITCH_NO_AUTO_HIDE'] = '1'
 $startInfo.Environment['MONITORSWITCH_PREVIEW_HUD'] = '1'
+$startInfo.Environment['MONITORSWITCH_PREVIEW_SETTINGS'] = '1'
 $configKey = 'HKCU:\Software\Wuhan\MonitorSwitch'
 if (-not (Test-Path -LiteralPath $configKey)) { New-Item -Path $configKey -Force | Out-Null }
 Set-ItemProperty -LiteralPath $configKey -Name CaptureVolumeKeys -Value 1 -Type DWord
@@ -69,6 +70,11 @@ finally {
 # A configured loopback address keeps this disposable runner in normal tray
 # mode without depending on a monitor or opening first-run settings.
 Set-ItemProperty -LiteralPath $configKey -Name DeviceAddress -Value '127.0.0.1:1' -Type String
+Set-ItemProperty -LiteralPath $configKey -Name ConnectionMode -Value 'adb' -Type String
+Write-Host 'Tray lifecycle in wireless ADB mode'
+& (Join-Path $PSScriptRoot 'TrayMemory.ps1') -Executable (Join-Path $installDir 'MonitorSwitch.exe')
+Set-ItemProperty -LiteralPath $configKey -Name ConnectionMode -Value 'bluetooth' -Type String
+Write-Host 'Tray lifecycle in Bluetooth mode (no monitor required)'
 & (Join-Path $PSScriptRoot 'TrayMemory.ps1') -Executable (Join-Path $installDir 'MonitorSwitch.exe')
 
 Invoke-Installer (Join-Path $installDir 'unins000.exe') @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$logDir\uninstall.log")

@@ -7,8 +7,9 @@ $exe = (Get-Item -LiteralPath $Executable).FullName
 if (Get-Process -Name MonitorSwitch -ErrorAction SilentlyContinue) {
     throw 'Close the running copy before starting this lifecycle test.'
 }
-if (-not (Get-ItemPropertyValue 'HKCU:\Software\Wuhan\MonitorSwitch' DeviceAddress -ErrorAction SilentlyContinue)) {
-    throw 'This test requires a configured device address so first-run settings do not open.'
+$settings = Get-ItemProperty -LiteralPath 'HKCU:\Software\Wuhan\MonitorSwitch' -ErrorAction SilentlyContinue
+if ($settings.ConnectionMode -notin @('adb', 'bluetooth') -and -not $settings.DeviceAddress) {
+    throw 'This test requires an existing connection setup so first-run settings do not open.'
 }
 
 Add-Type -TypeDefinition @'

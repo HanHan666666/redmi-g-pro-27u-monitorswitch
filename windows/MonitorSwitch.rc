@@ -5,8 +5,8 @@
 IDI_APPICON ICON "Assets\\AppIcon.ico"
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 1,3,1,0
- PRODUCTVERSION 1,3,1,0
+ FILEVERSION 1,4,0,0
+ PRODUCTVERSION 1,4,0,0
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS 0x40004L
@@ -19,12 +19,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "MonitorSwitch"
             VALUE "FileDescription", "Redmi G Pro 27U monitor switch"
-            VALUE "FileVersion", "1.3.1.0"
+            VALUE "FileVersion", "1.4.0"
             VALUE "InternalName", "MonitorSwitch"
             VALUE "LegalCopyright", "MIT License"
             VALUE "OriginalFilename", "MonitorSwitch.exe"
             VALUE "ProductName", "MonitorSwitch"
-            VALUE "ProductVersion", "1.3.1.0"
+            VALUE "ProductVersion", "1.4.0"
         END
     END
     BLOCK "VarFileInfo"

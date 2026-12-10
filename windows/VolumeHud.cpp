@@ -126,13 +126,18 @@ LRESULT CALLBACK VolumeHud::FrameProc(HWND window, UINT message, WPARAM wParam, 
     return DefSubclassProc(window, message, wParam, lParam);
 }
 
-void VolumeHud::Show(int volume, int maximum, bool muted)
+void VolumeHud::Update(int volume, int maximum, bool muted)
 {
     double ratio = static_cast<double>(volume) / std::max(1, maximum);
     m_icon.Glyph(muted || volume == 0 ? L"\uE74F" : ratio < 0.34 ? L"\uE993" : ratio < 0.67 ? L"\uE994" : L"\uE995");
     m_value.Text(hstring(std::to_wstring(muted ? 0 : volume)));
     m_slider.Maximum(std::max(1, maximum));
     m_slider.Value(muted ? 0 : volume);
+}
+
+void VolumeHud::Show(int volume, int maximum, bool muted)
+{
+    Update(volume, maximum, muted);
     HWND foreground = GetForegroundWindow();
     MONITORINFO info{ sizeof(info) };
     if (GetMonitorInfoW(MonitorFromWindow(foreground, MONITOR_DEFAULTTOPRIMARY), &info))

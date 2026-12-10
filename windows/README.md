@@ -1,6 +1,6 @@
 # MonitorSwitch for Windows
 
-Redmi 显示器 G Pro 27U 的 Windows 托盘控制工具：切换信号源（DP / HDMI 1 / HDMI 2 / USB-C）、调节背光与音量——全部走无线 ADB，显示器端无需安装任何应用。
+Redmi 显示器 G Pro 27U 的 Windows 托盘控制工具：通过蓝牙 BLE 或无线 ADB 切换信号源、调节背光和音量。蓝牙模式复用 macOS 版的显示器端 APK，显示器可以关闭 Wi-Fi。
 
 这是 macOS 版的原生复刻，使用 **C++ / C++/WinRT + WinUI 3**，以桌面右下角托盘图标 + 弹出面板的形式运行。
 
@@ -15,7 +15,8 @@ Redmi 显示器 G Pro 27U 的 Windows 托盘控制工具：切换信号源（DP 
 | 音量 0–100（VolDirectTool 直写 + keyevent 回退） | ✅ | ✅ |
 | 静音 | ✅ | ✅ |
 | 接管键盘音量键 | 设置中开启 | ✅ 离线回退系统、Alt 临时调系统、连按加速和音量浮层 |
-| 10s 轮询 + 自动重连 | ✅ | ✅ |
+| 蓝牙离线控制、Token 鉴权、自动重连 | ✅ | ✅ |
+| 无线 ADB 10 秒轮询与自动重连 | ✅ | ✅ |
 | 首次连接部署 jar + 读寄存器校准背光 | ✅ | ✅ |
 | ADB 地址设置（自动补 `:5555`） | ✅ | ✅ |
 | 配置存储 | UserDefaults | `HKCU\Software\Wuhan\MonitorSwitch` |
@@ -26,14 +27,14 @@ Redmi 显示器 G Pro 27U 的 Windows 托盘控制工具：切换信号源（DP 
 ## 要求
 
 - Windows 10 1809（17763）或更高 / Windows 11，x64
-- 显示器已开启「网络 ADB 调试」，与电脑同一局域网
-- 装有 adb（Android platform-tools）。程序依次查找：exe 同目录、PATH、`%LOCALAPPDATA%\Android\Sdk\platform-tools`、WinGet Links、Scoop（shims / android-clt / android-platform-tools）、Chocolatey、`C:\platform-tools`、`C:\Android\platform-tools`
+- 蓝牙模式：电脑有支持 BLE 的适配器，显示器安装 `MonitorSwitchBLE-*.apk`，无需安装 adb。
+- 无线 ADB 模式：显示器开启网络 ADB 调试，电脑与显示器在同一局域网，电脑安装 Android platform-tools。
 
 ## 下载安装
 
 从 [GitHub Releases](https://github.com/HanHan666666/redmi-g-pro-27u-monitorswitch/releases) 下载 `MonitorSwitch-*-Windows-x64-Setup.exe`，按向导安装即可。程序安装到当前用户的 `%LOCALAPPDATA%\Programs\MonitorSwitch`，无需管理员权限；可通过开始菜单打开，在 Windows「已安装的应用」中卸载。
 
-便携版为 `MonitorSwitch-*-Windows-x64.zip`，解压后运行 `MonitorSwitch.exe`。安装包和便携包均附带 Windows App SDK 与 Visual C++ 运行库，不需要另装这两个运行库。ADB 仍需单独安装。
+便携版为 `MonitorSwitch-*-Windows-x64.zip`，解压后运行 `MonitorSwitch.exe`。安装包和便携包均附带 Windows App SDK 与 Visual C++ 运行库。
 
 升级或卸载前，请从托盘右键菜单退出 MonitorSwitch。卸载保留显示器地址配置，重新安装后可继续使用。
 
@@ -65,8 +66,8 @@ cd windows
 发布 Windows 版本时推送标签：
 
 ```powershell
-git tag windows-v1.1.0
-git push origin windows-v1.1.0
+git tag windows-v1.4.0
+git push origin windows-v1.4.0
 ```
 
 构建与安装测试通过后，安装包、便携包和校验文件会自动出现在 GitHub Releases。后续版本更新 `VERSION.txt`，并使用新的标签；无需修改工作流。
@@ -79,20 +80,17 @@ python tools\make_icon.py      # 生成 Assets\AppIcon.ico（仓库已包含，�
 
 ## 使用
 
-1. 显示器上开启「网络 ADB 调试」（设置 → 账号与安全 → ADB 调试）
-2. 首次启动自动弹出 ADB 设置窗口，填入显示器地址（如 `192.168.1.100:5555`，端口可省略）
-3. 显示器首次连接会弹出授权，用遥控器选「始终允许」
-4. 左键托盘图标开/合面板；右键托盘图标有快捷菜单
-5. 需要开机自启时，打开「设置」并开启「开机自启」；开关立即生效，与「保存地址」相互独立。关闭开关即可移除启动项
-
-6. 在「设置」开启「接管键盘音量键」，音量±和静音键即可控制在线显示器；默认关闭，立即生效并保存。按住 Alt 可临时调节系统音量，Ctrl / Shift 组合键也保留给系统。显示器离线或音量尚未读回时，按键交给系统处理
-7. 慢按每次 ±1，连按 / 长按自动加速到 ±2 / ±5；停手 350ms 后合并下发最终音量。静音通过同一写入队列设为 0，再次按静音键恢复之前的音量
+1. 左键托盘图标打开面板；右键可直接进入「设置」。没有配置过的新用户默认选择蓝牙，已有 ADB 地址的用户继续使用 ADB，直到手动切换。
+2. **蓝牙**：在显示器上安装并打开 [Releases](https://github.com/HanHan666666/redmi-g-pro-27u-monitorswitch/releases) 中的 `MonitorSwitchBLE-*.apk`，允许蓝牙权限。在 Windows 打开系统蓝牙，在 MonitorSwitch 设置中选择「蓝牙」，输入 APK 显示的 Token 并保存，或点击「重连」并查看状态。连接成功后可关闭显示器 Wi-Fi。
+3. **无线 ADB**：显示器开启「网络 ADB 调试」。设置中选择「无线 ADB」，填入显示器 IP（端口默认 `5555`），首次连接时在显示器上授权。
+4. 「开机自启」与「接管键盘音量键」开关立即生效。显示器在线且音量已读回时，音量±和静音键控制显示器；离线或按住 Alt 时控制系统。连按 / 长按会加速，并在停手 350ms 后合并发送最终音量。
 
 ## 实现说明
 
 - **Adb.cpp**：`CreateProcessW` + `CREATE_NO_WINDOW` + stdout/stderr 双管道并发读取（避免 64KB 管道写满死锁）+ 超时强杀；所有设备 I/O 用互斥量串行化，等价于 macOS 版的串行 `DispatchQueue`。`tvServiceRun` 保留 `${IFS}` 字面量编码约定。
 - **Device.cpp**：Mtk（寄存器背光）与 VolDirect（音量直写）通道与 macOS 版逐条对齐；jar 从 exe 同目录（或 `Assets\` 子目录）push 到设备。
 - **AppState.cpp** 在托盘线程管理设备状态。后台 ADB 工作通过 Win32 消息队列回传结果。调节音量或背光后暂时忽略设备返回的旧值，避免滑块跳回。
+- **BleClient.cpp** 使用 Windows BLE API 扫描、连接并订阅同一个显示器端 GATT 服务。托盘进程持有连接，一次只发送一条命令，并用显示器回复校准状态；显示器断线后优先尝试上次的地址，再扫描并退避重试。
 - **TrayIcon.cpp**：`Shell_NotifyIcon` + 隐藏消息窗口；图标用 GDI+ 以 32bpp ARGB 绘制（display / display-slash / ? / !），响应 `TaskbarCreated` 与主题切换。
 - **MainWindow**：`OverlappedPresenter` 去边框/标题栏、置顶、不进 Alt+Tab；Win11 用 `DWMWA_WINDOW_CORNER_PREFERENCE` 圆角，Win10 用 `SetWindowRgn` 兜底；面板位置由 `Shell_NotifyIconGetRect` 计算，点击别处（窗口失活）自动收起。
 - **App**：纯 C++ 界面通过 `IXamlMetadataProvider` 转交 WinUI 控件元数据，并合并 `XamlControlsResources`，使用系统 Fluent 控件模板。

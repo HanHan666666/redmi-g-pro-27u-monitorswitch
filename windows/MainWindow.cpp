@@ -615,8 +615,16 @@ void MainWindow::UpdateStatusRow()
         return;
     }
 
-    auto address = Config::DeviceAddress();
-    if (m_state.adbMissing)
+    if (m_state.bluetooth)
+    {
+        auto text = Ble::Detail(m_state.bleStatus, m_state.bleError, m_state.bleCommand);
+        if (m_state.online && m_state.bleError == Ble::Error::None) text.append(L" · 当前: ").append(SourceName(m_state.source));
+        m_statusText.Text(hstring(text));
+        m_statusText.Foreground(Ui::Brush(m_state.online ? m_palette.PrimaryText : m_palette.Offline));
+        m_statusDot.Fill(Ui::Brush(m_state.online ? m_palette.Online : m_palette.Offline));
+        m_configureButton.Visibility(Visibility::Collapsed);
+    }
+    else if (m_state.adbMissing)
     {
         m_statusText.Text(L"未找到 adb，请安装 platform-tools");
         m_statusText.Foreground(Ui::Brush(m_palette.PrimaryText));
@@ -644,6 +652,7 @@ void MainWindow::UpdateStatusRow()
     }
     else
     {
+        auto address = Config::DeviceAddress();
         std::wstring text = m_state.online
             ? std::wstring(L"已连接 ") + address.value_or(L"") + L" · 当前: " + SourceName(m_state.source)
             : std::wstring(L"未连接 ") + address.value_or(L"");

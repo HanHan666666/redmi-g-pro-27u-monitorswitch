@@ -120,6 +120,9 @@ LRESULT CALLBACK App::MessageProc(HWND hwnd, UINT message, WPARAM w, LPARAM l)
         {
             self->m_updateQueued = false;
             if (self->m_panel && self->m_panel->IsVisible()) self->m_panel->ApplyState();
+            if (self->m_settings && self->m_settings->IsVisible()) self->m_settings->ApplyState(self->m_state);
+            if (self->m_state.bluetooth && self->m_state.online && self->m_hud && !self->m_hudPreview && self->m_hud->IsVisible())
+                self->m_hud->Update(self->m_state.volume, self->m_state.maximum, self->m_state.muted);
             return 0;
         }
     }
@@ -153,11 +156,13 @@ void App::Show(View view)
             m_settings->OnCaptureChanged = [this](bool enabled) { return Request(UINT(Command::SetCapture), enabled) != 0; };
             m_settings->OnSaved = [this] { Request(UINT(Command::DeviceChanged)); };
         }
+        m_settings->ApplyState(m_state);
         m_settings->Show();
         break;
     case View::Hud:
     case View::PreviewHud:
         if (!m_hud) m_hud = std::make_unique<VolumeHud>();
+        m_hudPreview = view == View::PreviewHud;
         if (view == View::PreviewHud)
         {
             m_hud->Show(37, 100, false);

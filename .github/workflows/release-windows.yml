@@ -3,7 +3,7 @@ name: Windows build and release
 on:
   push:
     branches: [main]
-    tags: ['v*', 'windows-v*']
+    tags: ['windows-v*']
     paths:
       - 'windows/**'
       - '.github/workflows/release-windows.yml'
@@ -36,10 +36,11 @@ jobs:
         id: version
         shell: pwsh
         run: |
+          $baseVersion = (Get-Content windows/VERSION.txt -Raw).Trim()
           if ($env:GITHUB_REF_TYPE -eq 'tag') {
-            $version = $env:GITHUB_REF_NAME -replace '^(windows-)?v', ''
+            $version = $env:GITHUB_REF_NAME -replace '^windows-v', ''
+            if ($version -ne $baseVersion) { throw "Tag and windows/VERSION.txt must match." }
           } else {
-            $baseVersion = (Get-Content windows/VERSION.txt -Raw).Trim()
             $version = "$baseVersion-dev.$env:GITHUB_RUN_NUMBER"
           }
           if ($version -notmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$') {
@@ -66,6 +67,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Volume tests failed to build.' }
           & './windows/build/tests/volume/VolumeTests.exe'
           if ($LASTEXITCODE -ne 0) { throw 'Volume tests failed.' }
+
+      - name: Test Bluetooth command framing and replies
+        shell: pwsh
+        run: |
+          msbuild windows/tests/BleProtocolTests.vcxproj /m /nologo /p:Configuration=Release /p:Platform=x64 /v:minimal
+          if ($LASTEXITCODE -ne 0) { throw 'Bluetooth tests failed to build.' }
+          & './windows/build/tests/ble/BleProtocolTests.exe'
+          if ($LASTEXITCODE -ne 0) { throw 'Bluetooth protocol tests failed.' }
 
       - name: Package installer and portable ZIP
         shell: pwsh
@@ -111,11 +120,13 @@ jobs:
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
+          name: MonitorSwitch ${{ github.ref_name }} for Windows
+          make_latest: false
           files: packages/*
           fail_on_unmatched_files: true
-          generate_release_notes: true
           body: |
-            Windows x64：下载 `MonitorSwitch-*-Windows-x64-Setup.exe` 安装；或下载 ZIP 解压运行。
+            Windows x64 新增蓝牙模式。在托盘「设置 → 连接方式」选择「蓝牙」，输入显示器端显示的 Token，然后保存或重连。通过蓝牙可以切换信号源、调背光和音量，也可以接管键盘音量键；断线后会自动重连。显示器连上后可以关闭 Wi-Fi。
 
-            安装包包含 Windows App SDK 和 Visual C++ 运行库，按当前用户安装，无需管理员权限。
-            仍需单独安装 Android platform-tools（ADB），并在显示器开启网络 ADB 调试。
+            蓝牙模式需要显示器安装 [MonitorSwitch BLE APK](https://github.com/${{ github.repository }}/releases/tag/android-v1.3.2)，电脑无需安装 ADB。升级会保留原有 ADB 地址、开机自启和键盘音量键设置；已有 ADB 配置的用户可自行切换到蓝牙。
+
+            下载 `MonitorSwitch-*-Windows-x64-Setup.exe` 覆盖安装，或下载 ZIP 解压运行。安装包包含所需运行库，按当前用户安装。此版本仅更新 Windows 客户端。

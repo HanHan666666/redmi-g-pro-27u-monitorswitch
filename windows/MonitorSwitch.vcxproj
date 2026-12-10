@@ -123,6 +123,8 @@
     <ClInclude Include="VolumeSyncQueue.h" />
     <ClInclude Include="VolumeHud.h" />
     <ClInclude Include="Adb.h" />
+    <ClInclude Include="BleClient.h" />
+    <ClInclude Include="BleProtocol.h" />
     <ClInclude Include="AppState.h" />
     <ClInclude Include="Config.h" />
     <ClInclude Include="Crash.h" />
@@ -150,6 +152,8 @@
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
     <ClCompile Include="Adb.cpp" />
+    <ClCompile Include="BleClient.cpp" />
+    <ClCompile Include="BleProtocol.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="AppState.cpp" />
     <ClCompile Include="Config.cpp" />
     <ClCompile Include="Crash.cpp" />

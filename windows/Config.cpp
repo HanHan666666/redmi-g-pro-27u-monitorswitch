@@ -7,50 +7,70 @@ namespace
 {
     constexpr wchar_t kRegistryPath[] = L"Software\\Wuhan\\MonitorSwitch";
     constexpr wchar_t kValueName[] = L"DeviceAddress";
+    std::optional<std::wstring> ReadString(wchar_t const* name)
+    {
+        wchar_t buffer[1024]{};
+        DWORD size = sizeof(buffer);
+        if (RegGetValueW(HKEY_CURRENT_USER, kRegistryPath, name, RRF_RT_REG_SZ, nullptr, buffer, &size) != ERROR_SUCCESS)
+            return std::nullopt;
+        std::wstring value(buffer, size / sizeof(wchar_t));
+        while (!value.empty() && value.back() == L'\0') value.pop_back();
+        if (value.empty()) return std::nullopt;
+        return value;
+    }
+
+    bool WriteString(wchar_t const* name, std::optional<std::wstring> const& value)
+    {
+        if (value)
+            return RegSetKeyValueW(HKEY_CURRENT_USER, kRegistryPath, name, REG_SZ, value->c_str(),
+                static_cast<DWORD>((value->size() + 1) * sizeof(wchar_t))) == ERROR_SUCCESS;
+        auto status = RegDeleteKeyValueW(HKEY_CURRENT_USER, kRegistryPath, name);
+        return status == ERROR_SUCCESS || status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND;
+    }
 }
 
-std::optional<std::wstring> Config::DeviceAddress()
+std::optional<std::wstring> Config::DeviceAddress() { return ReadString(kValueName); }
+bool Config::SetDeviceAddress(std::optional<std::wstring> const& address) { return WriteString(kValueName, address); }
+
+Config::ConnectionMode Config::Mode()
 {
-    wchar_t buffer[1024]{};
-    DWORD size = sizeof(buffer);
-    DWORD type = 0;
-    LSTATUS status = RegGetValueW(HKEY_CURRENT_USER, kRegistryPath, kValueName, RRF_RT_REG_SZ, &type, buffer, &size);
-    if (status != ERROR_SUCCESS)
-    {
-        return std::nullopt;
-    }
-    std::wstring value(buffer, size / sizeof(wchar_t));
-    while (!value.empty() && value.back() == L'\0')
-    {
-        value.pop_back();
-    }
-    if (value.empty())
-    {
-        return std::nullopt;
-    }
-    return value;
+    auto mode = ReadString(L"ConnectionMode");
+    if (mode == L"bluetooth") return ConnectionMode::Bluetooth;
+    if (mode == L"adb") return ConnectionMode::Adb;
+    return DeviceAddress() ? ConnectionMode::Adb : ConnectionMode::Bluetooth;
 }
 
-bool Config::SetDeviceAddress(std::optional<std::wstring> const& address)
+bool Config::HasSavedMode()
 {
-    HKEY key = nullptr;
-    if (RegCreateKeyExW(HKEY_CURRENT_USER, kRegistryPath, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &key, nullptr) != ERROR_SUCCESS)
-    {
-        return false;
-    }
-    LSTATUS status;
-    if (address)
-    {
-        status = RegSetValueExW(key, kValueName, 0, REG_SZ, reinterpret_cast<BYTE const*>(address->c_str()),
-            static_cast<DWORD>((address->size() + 1) * sizeof(wchar_t)));
-    }
-    else
-    {
-        status = RegDeleteValueW(key, kValueName);
-        if (status == ERROR_FILE_NOT_FOUND) status = ERROR_SUCCESS;
-    }
-    RegCloseKey(key);
-    return status == ERROR_SUCCESS;
+    auto mode = ReadString(L"ConnectionMode");
+    return mode == L"bluetooth" || mode == L"adb";
+}
+
+bool Config::SetMode(ConnectionMode mode)
+{
+    return WriteString(L"ConnectionMode", mode == ConnectionMode::Bluetooth ? L"bluetooth" : L"adb");
+}
+
+std::wstring Config::BleToken() { return ReadString(L"BleToken").value_or(L"MonitorSwitchBLE"); }
+bool Config::SetBleToken(std::wstring const& token) { return WriteString(L"BleToken", token); }
+
+std::optional<Config::BlePeer> Config::RememberedBlePeer()
+{
+    uint64_t value{};
+    DWORD size = sizeof(value);
+    if (RegGetValueW(HKEY_CURRENT_USER, kRegistryPath, L"BlePeer", RRF_RT_REG_QWORD, nullptr, &value, &size) != ERROR_SUCCESS)
+        return std::nullopt;
+    constexpr uint64_t addressMask = (uint64_t{ 1 } << 48) - 1;
+    if ((value >> 48) > 2 || !(value & addressMask)) return std::nullopt;
+    return BlePeer{ value & addressMask, static_cast<int>(value >> 48) };
+}
+
+void Config::RememberBlePeer(BlePeer peer)
+{
+    auto current = RememberedBlePeer();
+    if (current && current->address == peer.address && current->type == peer.type) return;
+    uint64_t value = peer.address | (static_cast<uint64_t>(peer.type) << 48);
+    RegSetKeyValueW(HKEY_CURRENT_USER, kRegistryPath, L"BlePeer", REG_QWORD, &value, sizeof(value));
 }
 
 std::optional<std::wstring> Config::Normalize(std::wstring const& raw)

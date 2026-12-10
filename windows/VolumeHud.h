@@ -11,6 +11,7 @@ public:
     VolumeHud();
     ~VolumeHud();
     void Show(int volume, int maximum, bool muted);
+    void Update(int volume, int maximum, bool muted);
     bool IsVisible() const { return IsWindowVisible(m_hwnd) != FALSE; }
 private:
     static LRESULT CALLBACK FrameProc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);

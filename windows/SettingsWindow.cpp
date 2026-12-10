@@ -38,8 +38,7 @@ SettingsWindow::SettingsWindow()
     m_root.ActualThemeChanged([this](auto const&, auto const&) { ApplyTheme(); });
     m_root.Loaded([this](auto const&, auto const&) {
         ResizeToContent();
-        m_addressField.Focus(FocusState::Programmatic);
-        m_addressField.SelectAll();
+        FocusConnection();
         if (auto xamlRoot = m_root.XamlRoot())
         {
             xamlRoot.Changed([this](auto const&, auto const&) { ResizeToContent(); });
@@ -67,13 +66,20 @@ void SettingsWindow::BuildUi()
     title.FontWeight(winrt::Windows::UI::Text::FontWeights::SemiBold());
     heading.Children().Append(title);
     TextBlock description;
-    description.Text(L"在显示器上开启「网络 ADB 调试」，并确保电脑与显示器连接同一局域网。");
+    description.Text(L"选择控制 Redmi G Pro 27U 的连接方式。");
     description.FontSize(14);
     description.TextWrapping(TextWrapping::Wrap);
     heading.Children().Append(description);
     content.Children().Append(heading);
 
-    auto inputSection = StackPanel();
+    m_mode = ComboBox();
+    m_mode.Header(box_value(L"连接方式"));
+    m_mode.HorizontalAlignment(HorizontalAlignment::Stretch);
+    m_mode.Items().Append(box_value(L"蓝牙"));
+    m_mode.Items().Append(box_value(L"无线 ADB"));
+    content.Children().Append(m_mode);
+    m_adbSection = StackPanel();
+    auto inputSection = m_adbSection;
     inputSection.Spacing(8);
     m_addressField = TextBox();
     m_addressField.Header(box_value(L"设备地址"));
@@ -83,21 +89,51 @@ void SettingsWindow::BuildUi()
     m_addressField.IsTextPredictionEnabled(false);
     m_addressField.HorizontalAlignment(HorizontalAlignment::Stretch);
     Automation::AutomationProperties::SetName(m_addressField, L"显示器 ADB 地址");
-    m_addressField.TextChanged([this](auto const&, auto const&) {
-        if (m_errorInfo && m_errorInfo.IsOpen())
-        {
-            m_errorInfo.IsOpen(false);
-            ResizeToContent();
-        }
-    });
+    m_addressField.TextChanged([this](auto const&, auto const&) { ClearError(); });
     inputSection.Children().Append(m_addressField);
     TextBlock hint;
-    hint.Text(L"端口可省略，默认使用 5555。首次连接请在显示器上允许 ADB 授权。");
+    hint.Text(L"在显示器上开启网络 ADB 调试，并连接同一局域网。端口默认 5555，首次连接请在显示器上授权。");
     hint.FontSize(12);
     hint.TextWrapping(TextWrapping::Wrap);
     hint.Foreground(Application::Current().Resources().Lookup(box_value(L"TextFillColorSecondaryBrush")).as<Brush>());
     inputSection.Children().Append(hint);
     content.Children().Append(inputSection);
+
+    m_bleSection = StackPanel();
+    m_bleSection.Spacing(8);
+    m_tokenField = PasswordBox();
+    m_tokenField.Header(box_value(L"蓝牙 Token"));
+    m_tokenField.PlaceholderText(L"在显示器端应用中查看");
+    m_tokenField.MaxLength(113);
+    Automation::AutomationProperties::SetName(m_tokenField, L"蓝牙 Token");
+    m_tokenField.PasswordChanged([this](auto const&, auto const&) { ClearError(); });
+    m_bleSection.Children().Append(m_tokenField);
+    TextBlock bleHint;
+    bleHint.Text(L"在显示器上安装并打开 MonitorSwitch BLE，允许蓝牙权限。连接成功后，显示器可关闭 Wi-Fi。");
+    bleHint.FontSize(12);
+    bleHint.TextWrapping(TextWrapping::Wrap);
+    bleHint.Foreground(hint.Foreground());
+    m_bleSection.Children().Append(bleHint);
+    Grid bleStatusRow;
+    bleStatusRow.ColumnSpacing(12);
+    ColumnDefinition statusColumn, buttonColumn;
+    statusColumn.Width(GridLength{ 1, GridUnitType::Star });
+    buttonColumn.Width(GridLength{ 0, GridUnitType::Auto });
+    bleStatusRow.ColumnDefinitions().Append(statusColumn);
+    bleStatusRow.ColumnDefinitions().Append(buttonColumn);
+    m_bleDetail = TextBlock();
+    m_bleDetail.TextWrapping(TextWrapping::Wrap);
+    m_bleDetail.VerticalAlignment(VerticalAlignment::Center);
+    m_bleDetail.Foreground(hint.Foreground());
+    Automation::AutomationProperties::SetLiveSetting(m_bleDetail, Automation::Peers::AutomationLiveSetting::Polite);
+    Button reconnect;
+    reconnect.Content(box_value(L"重连"));
+    reconnect.Click([this](auto const&, auto const&) { Save(false); });
+    Grid::SetColumn(reconnect, 1);
+    bleStatusRow.Children().Append(m_bleDetail);
+    bleStatusRow.Children().Append(reconnect);
+    m_bleSection.Children().Append(bleStatusRow);
+    content.Children().Append(m_bleSection);
 
     m_errorInfo = InfoBar();
     m_errorInfo.Severity(InfoBarSeverity::Error);
@@ -155,13 +191,14 @@ void SettingsWindow::BuildUi()
     cancel.MinWidth(88);
     cancel.Click([this](auto const&, auto const&) { Hide(); });
     buttons.Children().Append(cancel);
-    Button save;
-    save.Content(box_value(L"保存地址"));
-    save.MinWidth(88);
-    save.Style(Application::Current().Resources().Lookup(box_value(L"AccentButtonStyle")).as<Style>());
-    save.Click([this](auto const&, auto const&) { Save(); });
-    buttons.Children().Append(save);
+    m_save = Button();
+    m_save.MinWidth(88);
+    m_save.Style(Application::Current().Resources().Lookup(box_value(L"AccentButtonStyle")).as<Style>());
+    m_save.Click([this](auto const&, auto const&) { Save(); });
+    buttons.Children().Append(m_save);
     content.Children().Append(buttons);
+    m_mode.SelectionChanged([this](auto const&, auto const&) { ChangeMode(); });
+    m_mode.SelectedIndex(Config::Mode() == Config::ConnectionMode::Bluetooth ? 0 : 1);
 
     m_root.KeyDown([this](auto const&, KeyRoutedEventArgs const& args) {
         if (args.Key() == winrt::Windows::System::VirtualKey::Escape)
@@ -169,7 +206,8 @@ void SettingsWindow::BuildUi()
             Hide();
             args.Handled(true);
         }
-        else if (args.Key() == winrt::Windows::System::VirtualKey::Enter && m_addressField.FocusState() != FocusState::Unfocused)
+        else if (args.Key() == winrt::Windows::System::VirtualKey::Enter &&
+            (m_addressField.FocusState() != FocusState::Unfocused || m_tokenField.FocusState() != FocusState::Unfocused))
         {
             Save();
             args.Handled(true);
@@ -185,26 +223,73 @@ void SettingsWindow::ApplyTheme()
     DwmSetWindowAttribute(m_hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
 }
 
-void SettingsWindow::Save()
+void SettingsWindow::ClearError()
 {
-    auto normalized = Config::Normalize(std::wstring(m_addressField.Text()));
-    if (!normalized)
+    if (m_errorInfo && m_errorInfo.IsOpen())
     {
-        m_errorInfo.Message(L"请输入有效的 IPv4 地址，端口范围为 1–65535。");
-        m_errorInfo.IsOpen(true);
+        m_errorInfo.IsOpen(false);
         ResizeToContent();
+    }
+}
+
+void SettingsWindow::ChangeMode()
+{
+    bool bluetooth = m_mode.SelectedIndex() == 0;
+    m_bleSection.Visibility(bluetooth ? Visibility::Visible : Visibility::Collapsed);
+    m_adbSection.Visibility(bluetooth ? Visibility::Collapsed : Visibility::Visible);
+    m_save.Content(box_value(bluetooth ? L"保存" : L"保存地址"));
+    m_errorInfo.IsOpen(false);
+    ResizeToContent();
+}
+
+void SettingsWindow::ApplyState(TrayProtocol::Snapshot const& state)
+{
+    auto detail = state.bluetooth ? Ble::Detail(state.bleStatus, state.bleError, state.bleCommand) : L"蓝牙未启用";
+    if (m_bleDetail.Text() != detail)
+    {
+        m_bleDetail.Text(detail);
+        if (IsVisible() && m_mode.SelectedIndex() == 0) ResizeToContent();
+    }
+}
+
+void SettingsWindow::FocusConnection()
+{
+    if (m_mode.SelectedIndex() == 0) m_tokenField.Focus(FocusState::Programmatic);
+    else
+    {
         m_addressField.Focus(FocusState::Programmatic);
-        return;
+        m_addressField.SelectAll();
     }
-    if (!Config::SetDeviceAddress(*normalized))
-    {
-        m_errorInfo.Message(L"无法保存设置，请稍后重试。");
+}
+
+void SettingsWindow::Save(bool close)
+{
+    auto error = [this](wchar_t const* message) {
+        m_errorInfo.Message(message);
         m_errorInfo.IsOpen(true);
         ResizeToContent();
+    };
+    bool bluetooth = m_mode.SelectedIndex() == 0;
+    bool saved;
+    if (bluetooth)
+    {
+        std::wstring token(m_tokenField.Password());
+        if (!Ble::AuthLine(token)) { error(L"Token 需为 1–113 个 UTF-8 字节，且不能包含控制字符。"); FocusConnection(); return; }
+        saved = Config::SetBleToken(token) && Config::SetMode(Config::ConnectionMode::Bluetooth);
+    }
+    else
+    {
+        auto address = Config::Normalize(std::wstring(m_addressField.Text()));
+        if (!address) { error(L"请输入有效的 IPv4 地址，端口范围为 1–65535。"); FocusConnection(); return; }
+        saved = Config::SetDeviceAddress(*address) && Config::SetMode(Config::ConnectionMode::Adb);
+    }
+    if (!saved)
+    {
+        error(L"无法保存设置，请稍后重试。");
         return;
     }
-    Hide();
     if (OnSaved) OnSaved();
+    if (close) Hide();
 }
 
 void SettingsWindow::SyncStartupSwitch()
@@ -245,6 +330,8 @@ void SettingsWindow::Show()
     if (!m_appWindow.IsVisible())
     {
         m_addressField.Text(Config::DeviceAddress().value_or(L""));
+        m_tokenField.Password(Config::BleToken());
+        m_mode.SelectedIndex(Config::Mode() == Config::ConnectionMode::Bluetooth ? 0 : 1);
         m_errorInfo.IsOpen(false);
         ResizeToContent();
         CenterOnScreen();
@@ -253,8 +340,7 @@ void SettingsWindow::Show()
     m_window.Activate();
     SetForegroundWindow(m_hwnd);
     ResizeToContent();
-    m_addressField.Focus(FocusState::Programmatic);
-    m_addressField.SelectAll();
+    FocusConnection();
 }
 
 void SettingsWindow::Hide()
