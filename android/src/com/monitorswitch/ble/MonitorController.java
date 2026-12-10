@@ -42,7 +42,6 @@ final class MonitorController {
 
     private final Context context;
     private final AudioManager audio;
-    private int backlight = -1; // 最近一次成功写入/校准的背光值，1..100 有效
     private boolean mtkDeployed;
     private boolean volDeployed;
     private long standbyAt;
@@ -167,7 +166,6 @@ final class MonitorController {
         if (!written) return "unavailable";
         refreshPictureMode();
         writeBacklightSettings(value);
-        backlight = value;
         return null;
     }
 
@@ -238,13 +236,11 @@ final class MonitorController {
 
     void addState(JSONObject body) throws JSONException {
         addSource(body);
-        int value = backlight;
-        if (value < 1 || value > 100) value = setting("picture_backlight");
+        // The remote, picture mode changes and the ADB client can update the level
+        // while this service is running, so read the current setting for every STATE.
+        int value = setting("picture_backlight");
         if (value < 1 || value > 100) value = setting("xiaomi_picture_backlight");
-        if (value >= 1 && value <= 100) {
-            backlight = value; // 用设备端持久值校准缓存，避免滑块回跳
-            body.put("backlight", value);
-        }
+        if (value >= 1 && value <= 100) body.put("backlight", value);
         addAudio(body);
     }
 

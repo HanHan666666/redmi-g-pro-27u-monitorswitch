@@ -1,0 +1,100 @@
+name: MonitorSwitch BLE APK release
+
+on:
+  push:
+    tags: ['android-v*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-release-${{ github.ref }}
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify Android version
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME#android-v}"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          python3 - "$version" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          manifest = ET.parse('android/AndroidManifest.xml').getroot()
+          version = manifest.attrib['{http://schemas.android.com/apk/res/android}versionName']
+          if version != sys.argv[1]:
+              sys.exit(f'Android versionName {version} does not match tag version {sys.argv[1]}')
+          PY
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Ensure Android SDK 34 platform and build tools
+        shell: bash
+        run: |
+          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME}}"
+          if [[ ! -f "$sdk/platforms/android-34/android.jar" || ! -x "$sdk/build-tools/34.0.0/apksigner" ]]; then
+            (set +o pipefail; yes | "$sdk/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk" 'platforms;android-34' 'build-tools;34.0.0' >/dev/null)
+          fi
+          test -f "$sdk/platforms/android-34/android.jar"
+          test -x "$sdk/build-tools/34.0.0/apksigner"
+
+      - name: Build and verify the release APK
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
+        run: |
+          if [[ -z "$ANDROID_KEYSTORE_BASE64" ]]; then
+            echo '::error::ANDROID_KEYSTORE_BASE64 is required to sign an upgrade to the public APK.'
+            exit 1
+          fi
+          umask 077
+          ANDROID_KEYSTORE_PATH="$(mktemp "$RUNNER_TEMP/monitorswitch-release.XXXXXXXX.jks")"
+          export ANDROID_KEYSTORE_PATH
+          trap 'rm -f "$ANDROID_KEYSTORE_PATH"' EXIT
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$ANDROID_KEYSTORE_PATH"
+          ./android/build-apk.sh
+
+          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME}}"
+          signed_apk="android/build/MonitorSwitchBLE.apk"
+          # Public certificate of MonitorSwitchBLE-1.3.1.apk. Reject releases that cannot update it.
+          expected='9f5563a2d99b38cd4c2f6dff799d8187fd10b4292e4181932cf9b100ea924a4b'
+          actual="$("$sdk/build-tools/34.0.0/apksigner" verify --print-certs "$signed_apk" | sed -n 's/^Signer #[0-9]* certificate SHA-256 digest: //p')"
+          if [[ "$actual" != "$expected" ]]; then
+            echo '::error::APK signer does not match the public MonitorSwitch BLE release certificate.'
+            exit 1
+          fi
+
+          apk="MonitorSwitchBLE-${VERSION}.apk"
+          checksums="MonitorSwitchBLE-${VERSION}-SHA256SUMS.txt"
+          cp "$signed_apk" "$apk"
+          sha256sum "$apk" > "$checksums"
+          sha256sum --check "$checksums"
+
+      - name: Publish APK release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: MonitorSwitch BLE ${{ env.VERSION }}（显示器端 APK）
+          make_latest: false
+          files: |
+            MonitorSwitchBLE-${{ env.VERSION }}.apk
+            MonitorSwitchBLE-${{ env.VERSION }}-SHA256SUMS.txt
+          fail_on_unmatched_files: true
+          body: |
+            修复显示器的背光通过遥控器、无线 ADB 或其他控制方式修改后，蓝牙刷新仍返回旧值的问题。蓝牙客户端每次请求状态时，显示器端都会重新读取当前背光设置。背光写入和蓝牙协议保持兼容。
+
+            下载 `MonitorSwitchBLE-${{ env.VERSION }}.apk` 并安装到显示器。可以覆盖从本仓库 Releases 安装的签名相同的旧版；自行构建且签名不同的 APK 不能直接覆盖。
+
+            本次仅更新显示器端 APK，macOS 和 Windows 客户端无需为此修复升级。
