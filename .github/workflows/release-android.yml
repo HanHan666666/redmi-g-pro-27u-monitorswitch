@@ -9,6 +9,10 @@ on:
         description: Existing Android release tag (leave empty to build an installable preview)
         required: false
         type: string
+      rollback_version_code:
+        description: Internal versionCode override for a signed, non-release rollback package
+        required: false
+        type: string
 
 env:
   RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
@@ -43,18 +47,34 @@ jobs:
 
       - name: Verify Android version
         shell: bash
+        env:
+          ROLLBACK_VERSION_CODE: ${{ inputs.rollback_version_code }}
         run: |
-          version="$(python3 - "${VERSION:-}" <<'PY'
+          version="$(python3 - "${VERSION:-}" "$ROLLBACK_VERSION_CODE" "$BUILD_PREVIEW" <<'PY'
           import re
           import sys
           import xml.etree.ElementTree as ET
+          from pathlib import Path
 
-          manifest = ET.parse('android/AndroidManifest.xml').getroot()
-          version = manifest.attrib['{http://schemas.android.com/apk/res/android}versionName']
+          path = Path('android/AndroidManifest.xml')
+          manifest = ET.parse(path).getroot()
+          attr = '{http://schemas.android.com/apk/res/android}'
+          version = manifest.attrib[attr + 'versionName']
           if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version):
               sys.exit(f'Invalid Android versionName: {version}')
           if sys.argv[1] and version != sys.argv[1]:
               sys.exit(f'Android versionName {version} does not match tag version {sys.argv[1]}')
+          if sys.argv[2]:
+              if sys.argv[3] != 'true' or not re.fullmatch(r'[1-9][0-9]{0,9}', sys.argv[2]):
+                  sys.exit('An internal versionCode override is allowed only on a manual preview build')
+              previous = int(manifest.attrib[attr + 'versionCode'])
+              if not previous < int(sys.argv[2]) <= 2100000000:
+                  sys.exit('The override must increase the internal versionCode')
+              source = path.read_text(encoding='utf-8')
+              old = f'android:versionCode="{previous}"'
+              if source.count(old) != 1:
+                  sys.exit('Could not identify a single versionCode to override')
+              path.write_text(source.replace(old, f'android:versionCode="{sys.argv[2]}"'), encoding='utf-8')
           print(version)
           PY
           )"
