@@ -31,6 +31,8 @@ jobs:
         run: ./test.sh
 
       - name: Build MonitorSwitch.app
+        env:
+          DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
         run: ./build.sh
 
       - name: Verify app bundle

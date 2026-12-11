@@ -18,13 +18,17 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS"
 
 SDK_ARGS=()
+SDK_VERSION="$(xcrun --show-sdk-version)"
 if [[ -z "${SDKROOT:-}" && "$(xcode-select -p)" == /Library/Developer/CommandLineTools && \
-      "$(xcrun --sdk macosx --show-sdk-version)" == 27.* ]]; then
+      "$SDK_VERSION" == 27.* ]]; then
   # Command Line Tools 27 lacks the SwiftUI State macro plug-in shipped with Xcode.
   CLT_SDK=/Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk
   if [[ -d "$CLT_SDK" ]]; then
     SDK_ARGS=(-sdk "$CLT_SDK")
   fi
+fi
+if (( ${SDK_VERSION%%.*} >= 26 )); then
+  SDK_ARGS+=(-D SUPPORTS_LIQUID_GLASS)
 fi
 
 swiftc -O -swift-version 5 -parse-as-library \
