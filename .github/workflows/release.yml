@@ -135,9 +135,8 @@ jobs:
             MonitorSwitchBLE-*-SHA256SUMS.txt
           fail_on_unmatched_files: true
           body: |
-            按键盘音量键时，现在会显示更紧凑的横向浮层，直接呈现音量和静音状态。
-            - macOS 26 及以上使用系统原生 Liquid Glass。
-            - 修复浮层圆角外的直角亮边。macOS 13–15 使用带圆角遮罩的兼容材质。
+            新增「设置 → 开机自启」。开启后，登录 Mac 时 MonitorSwitch 会自动出现在菜单栏。
+            开关默认关闭，切换立即生效。若 macOS 需要授权，可从应用内直接打开系统登录项设置。
 
             下载 `MonitorSwitch-${{ env.VERSION }}-macOS.zip`，解压后将 `MonitorSwitch.app` 拖入「应用程序」文件夹。适用于 macOS 13 及以上的 Apple Silicon Mac。
 

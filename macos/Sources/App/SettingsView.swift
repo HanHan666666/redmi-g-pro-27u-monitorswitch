@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import ServiceManagement
 
 @MainActor
 final class SettingsPanelController: NSObject, NSWindowDelegate {
@@ -104,6 +105,9 @@ struct SettingsView: View {
                 }
             }
 
+            Divider()
+            LoginItemToggle()
+
             HStack {
                 Spacer()
                 Button("取消") {
@@ -179,5 +183,56 @@ struct SettingsView: View {
                     .strokeBorder(Color.orange.opacity(isDark ? 0.34 : 0.25))
             }
         }
+    }
+}
+
+private struct LoginItemToggle: View {
+    @State private var status = SMAppService.mainApp.status
+    @State private var errorMessage: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle("开机自启", isOn: Binding(
+                get: { status == .enabled },
+                set: setEnabled
+            ))
+            .toggleStyle(.switch)
+            .help("登录 Mac 后自动在菜单栏运行，切换立即生效。")
+
+            if status == .requiresApproval {
+                Button("在系统设置中允许登录时打开") {
+                    SMAppService.openSystemSettingsLoginItems()
+                }
+                .controlSize(.small)
+            } else if let errorMessage {
+                Text(errorMessage)
+                    .font(.caption)
+                    .foregroundColor(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            status = SMAppService.mainApp.status
+            errorMessage = nil
+        }
+    }
+
+    private func setEnabled(_ enabled: Bool) {
+        let app = SMAppService.mainApp
+        errorMessage = nil
+        if enabled && app.status == .requiresApproval {
+            SMAppService.openSystemSettingsLoginItems()
+        } else if enabled != (app.status == .enabled) {
+            do {
+                if enabled {
+                    try app.register()
+                } else {
+                    try app.unregister()
+                }
+            } catch {
+                errorMessage = "无法更改开机自启。\(error.localizedDescription)"
+            }
+        }
+        status = app.status
     }
 }

@@ -34,6 +34,7 @@ macOS 与 Windows 两端功能对齐：
 - 🔆 背光拖动条（1–100）——寄存器直写 `g_disp__disp_back_light` + `PIC_MODE_CHANGED` 广播刷新 + settings 记账，松手即时生效（与 Mimonitor_Toolbox 同款三步）
 - 🔊 音量拖动条（0–100）+ 静音按钮——**一步到位**：蓝牙模式优先本机 `AudioManager` 直调、异常回退 `VolDirectTool`；ADB 模式经自研 `VolDirectTool` 以 system 身份直调 `AudioManager.setStreamVolume`（与小爱同学同一条生效路径），瞬时生效，异常时自动回退 keyevent 步进
 - ⌨️ 可选接管键盘音量键：在线时控制显示器、离线时回退系统，支持连按 / 长按加速与音量浮层；macOS 用 Option、Windows 用 Alt 临时调节系统音量
+- 设置中的「开机自启」默认关闭，切换立即生效。登录后自动驻留在 Mac 菜单栏或 Windows 托盘。
 - ● 连接状态同步与自动重连，掉线时图标变为划线显示器
 - 内置 `MtkDirectTool.jar`（MIT）与 `VolDirectTool.jar`，蓝牙 APK 自带部署、ADB 模式首次连接自动部署
 
@@ -41,7 +42,6 @@ Windows 版额外的桌面平台适配：
 
 - 托盘图标四态（在线 / 离线 / 未配置 / 未找到 adb），按任务栏明暗自动反色
 - 左键托盘图标开合面板；右键菜单：打开面板 / 刷新 / 设置… / 退出
-- 设置中的「开机自启」开关：默认关闭，切换立即生效；登录 Windows 后自动驻留托盘，无需管理员权限
 - 无边框 WinUI 3 弹出面板，固定在托盘所在屏幕的任务栏边缘，点击别处自动收起
 - 单实例运行，重复启动会唤出已有实例的面板
 - 配置存注册表 `HKCU\Software\Wuhan\MonitorSwitch`（对应 macOS 的 UserDefaults）
