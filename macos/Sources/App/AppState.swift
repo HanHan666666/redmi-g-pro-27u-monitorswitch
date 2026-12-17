@@ -15,16 +15,17 @@ final class AppState: ObservableObject {
     @Published private(set) var connectionMode = Config.connectionMode
     @Published private var bluetoothStatus = BleClient.Status.stopped
     @Published private var bluetoothError: String?
+    @Published private(set) var bluetoothWakeSupported = false
+    @Published private(set) var isWakingDisplay = false
 
     @Published var captureVolumeKeys: Bool {
         didSet {
             guard captureVolumeKeys != oldValue else { return }
             Config.captureVolumeKeys = captureVolumeKeys
-            applyVolumeKeyCaptureSetting(promptIfNeeded: captureVolumeKeys)
+            refreshVolumeKeyCapture()
         }
     }
-    @Published var accessibilityGranted = false
-    @Published var volumeTapActive = false
+    @Published private(set) var volumeKeyStatus = VolumeKeyStatus.off
 
     private var lastKnownBacklight = -1
     private var backlightHoldUntil = Date.distantPast
@@ -43,7 +44,6 @@ final class AppState: ObservableObject {
     private var connectionVersion = 0
     private var volumeAccelerator = VolumeStepAccelerator()
     private let volumeKeyInterceptor = VolumeKeyInterceptor()
-    private var permissionPollTimer: Timer?
     private var refreshTimer: Timer?
     private var activeObserver: NSObjectProtocol?
 
@@ -51,7 +51,6 @@ final class AppState: ObservableObject {
 
     init() {
         self.captureVolumeKeys = Config.captureVolumeKeys
-        self.accessibilityGranted = VolumeKeyInterceptor.isAccessibilityTrusted(prompt: false)
 
         volumeQueue.onDispatch = { [volumeLog] target in
             volumeLog.info("下发目标音量 → \(target, privacy: .public)")
@@ -82,7 +81,7 @@ final class AppState: ObservableObject {
                 self?.handleVolumeKeyAction(action)
             }
         }
-        applyVolumeKeyCaptureSetting(promptIfNeeded: false)
+        refreshVolumeKeyCapture()
 
         activeObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didBecomeActiveNotification,
@@ -124,6 +123,8 @@ final class AppState: ObservableObject {
     private func startConnection() {
         connectionVersion += 1
         online = false
+        bluetoothWakeSupported = false
+        isWakingDisplay = false
         currentSource = nil
         adbMissing = false
         jarReady = false
@@ -187,6 +188,7 @@ final class AppState: ObservableObject {
             bleVolumeQueue = queue
             refreshBleState()
         } else {
+            bluetoothWakeSupported = false
             resetBleVolume()
             lastKnownVolume = -1
             lastKnownBacklight = -1
@@ -233,6 +235,7 @@ final class AppState: ObservableObject {
     }
 
     private func applyBleState(_ response: BleProtocol.Response) {
+        bluetoothWakeSupported = response.canWake == true
         currentSource = response.source
         if let value = response.backlight, !isDraggingBacklight {
             lastKnownBacklight = value
@@ -246,6 +249,24 @@ final class AppState: ObservableObject {
             lastKnownVolume = value
             volume = Double(value)
             isMuted = confirmedBleMuted
+        }
+    }
+
+    func wakeDisplay() {
+        guard connectionMode == .bluetooth, online, bluetoothWakeSupported, !isWakingDisplay else { return }
+        let version = connectionVersion
+        isWakingDisplay = true
+        // 用单独的结果文案，避免把收到蓝牙写入确认误当作显示器已经亮屏。
+        ble.send(.wake) { [weak self] response in
+            MainActor.assumeIsolated {
+                guard let self, self.connectionVersion == version else { return }
+                self.isWakingDisplay = false
+                self.bluetoothError = switch response?.err {
+                case nil where response?.ok == true: nil
+                case "unsupported", "unknown_command": "此显示器端版本不支持蓝牙开机"
+                default: "未能确认显示器已亮屏"
+                }
+            }
         }
     }
 
@@ -360,67 +381,24 @@ final class AppState: ObservableObject {
     // MARK: 音量键接管与权限状态
 
     func refreshVolumeKeyCapture() {
-        applyVolumeKeyCaptureSetting(promptIfNeeded: false)
+        volumeKeyStatus = VolumeKeyStatus.resolve(
+            enabled: captureVolumeKeys,
+            hasAccess: CGPreflightListenEventAccess(),
+            start: volumeKeyInterceptor.start
+        )
+        if volumeKeyStatus != .active {
+            volumeKeyInterceptor.stop()
+            volumeAccelerator.reset()
+        }
     }
 
-    func openAccessibilitySettings() {
-        _ = VolumeKeyInterceptor.isAccessibilityTrusted(prompt: true)
+    func openVolumeKeySettings() {
+        _ = CGRequestListenEventAccess()
+        refreshVolumeKeyCapture()
+        guard volumeKeyStatus == .needsAccess else { return }
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
             NSWorkspace.shared.open(url)
         }
-        startPermissionPollingIfNeeded()
-    }
-
-    private func applyVolumeKeyCaptureSetting(promptIfNeeded: Bool) {
-        accessibilityGranted = VolumeKeyInterceptor.isAccessibilityTrusted(prompt: false)
-        guard captureVolumeKeys else {
-            volumeKeyInterceptor.stop()
-            volumeTapActive = false
-            stopPermissionPolling()
-            volumeAccelerator.reset()
-            return
-        }
-
-        if !accessibilityGranted && promptIfNeeded {
-            accessibilityGranted = VolumeKeyInterceptor.isAccessibilityTrusted(prompt: true)
-        }
-
-        if accessibilityGranted {
-            volumeTapActive = volumeKeyInterceptor.start()
-        } else {
-            volumeKeyInterceptor.stop()
-            volumeTapActive = false
-        }
-
-        if volumeTapActive {
-            stopPermissionPolling()
-        } else {
-            startPermissionPollingIfNeeded()
-        }
-    }
-
-    private func startPermissionPollingIfNeeded() {
-        guard captureVolumeKeys && !volumeTapActive, permissionPollTimer == nil else { return }
-        permissionPollTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                guard let self else { return }
-                guard self.captureVolumeKeys && !self.volumeTapActive else {
-                    self.stopPermissionPolling()
-                    return
-                }
-                let granted = VolumeKeyInterceptor.isAccessibilityTrusted(prompt: false)
-                self.accessibilityGranted = granted
-                if granted && self.volumeKeyInterceptor.start() {
-                    self.volumeTapActive = true
-                    self.stopPermissionPolling()
-                }
-            }
-        }
-    }
-
-    private func stopPermissionPolling() {
-        permissionPollTimer?.invalidate()
-        permissionPollTimer = nil
     }
 
     private func handleVolumeKeyAction(_ action: VolumeKeyAction) {

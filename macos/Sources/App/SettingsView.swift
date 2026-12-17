@@ -38,13 +38,10 @@ final class SettingsPanelController: NSObject, NSWindowDelegate {
 
 struct SettingsView: View {
     @ObservedObject var state: AppState
-    @Environment(\.colorScheme) private var colorScheme
     @State private var mode = Config.connectionMode
     @State private var address = Config.deviceAddress ?? ""
     @State private var token = Config.bleToken
     @State private var invalid = false
-
-    private var isDark: Bool { colorScheme == .dark }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -121,8 +118,12 @@ struct SettingsView: View {
         }
         .padding(24)
         .frame(width: 390)
-        .onAppear {
-            state.refreshVolumeKeyCapture()
+        .task(id: state.volumeKeyStatus) {
+            while state.volumeKeyStatus == .needsAccess {
+                do { try await Task.sleep(nanoseconds: 1_500_000_000) }
+                catch { return }
+                if CGPreflightListenEventAccess() { state.refreshVolumeKeyCapture() }
+            }
         }
     }
 
@@ -138,50 +139,35 @@ struct SettingsView: View {
 
     @ViewBuilder
     private var permissionStatusView: some View {
-        if state.volumeTapActive {
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(Color.green)
-                    .frame(width: 7, height: 7)
-                Text("已启用（辅助功能权限正常）")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-            }
-        } else {
+        switch state.volumeKeyStatus {
+        case .off:
+            EmptyView()
+        case .active:
+            Label("音量键接管已启用", systemImage: "checkmark.circle.fill")
+                .font(.caption)
+                .foregroundStyle(.green)
+        case .needsAccess, .unavailable:
             VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 6) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundColor(.orange)
-                        .font(.caption)
-                    Text(state.accessibilityGranted ? "事件拦截未生效，请重试或重新勾选辅助功能权限。" : "需要授予「辅助功能」权限才能拦截系统音量键。")
-                        .font(.caption)
-                        .fixedSize(horizontal: false, vertical: true)
+                if state.volumeKeyStatus == .unavailable {
+                    Text("已有权限，但音量键接管未启动。请重新检测或退出后重开 MonitorSwitch。")
+                } else if #available(macOS 27.3, *) {
+                    Text("在「隐私与安全性 → 系统与 App 保护覆盖」中点「＋」，选择 MonitorSwitch。请留意「控制整个 Mac」的授权范围。")
+                } else {
+                    Text("请在「隐私与安全性 → 辅助功能」中允许 MonitorSwitch 控制这台 Mac。")
                 }
-                HStack(spacing: 8) {
-                    Button("打开系统设置") {
-                        state.openAccessibilitySettings()
+                HStack {
+                    if state.volumeKeyStatus == .needsAccess {
+                        Button("打开系统设置") { state.openVolumeKeySettings() }
+                        Button("在访达中显示") {
+                            NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+                        }
                     }
-                    .controlSize(.small)
-                    Button("重新检测") {
-                        state.refreshVolumeKeyCapture()
-                    }
-                    .controlSize(.small)
+                    Button("重新检测") { state.refreshVolumeKeyCapture() }
                 }
-                Text("若本地重新编译覆盖安装了应用，请在「系统设置 → 隐私与安全性 → 辅助功能（设备控制和数据访问）」中点「−」移除旧项后重新添加。")
-                    .font(.caption2)
-                    .foregroundColor(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                .controlSize(.small)
             }
-            .padding(10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                Color.orange.opacity(isDark ? 0.14 : 0.08),
-                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-            )
-            .overlay {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(Color.orange.opacity(isDark ? 0.34 : 0.25))
-            }
+            .font(.caption)
+            .fixedSize(horizontal: false, vertical: true)
         }
     }
 }

@@ -34,6 +34,18 @@ private func expectEqual<T: Equatable>(_ actual: T, _ expected: T, _ message: St
     }
 }
 
+runTest("音量键关闭时不查询权限，未授权时不创建拦截器，启动成功才显示已启用") {
+    var checks = 0, starts = 0
+    func check() -> Bool { checks += 1; return false }
+    func start() -> Bool { starts += 1; return starts == 2 }
+    try expectEqual(VolumeKeyStatus.resolve(enabled: false, hasAccess: check(), start: start), .off)
+    try expectEqual(checks, 0)
+    try expectEqual(VolumeKeyStatus.resolve(enabled: true, hasAccess: check(), start: start), .needsAccess)
+    try expectEqual(starts, 0)
+    try expectEqual(VolumeKeyStatus.resolve(enabled: true, hasAccess: true, start: start), .unavailable)
+    try expectEqual(VolumeKeyStatus.resolve(enabled: true, hasAccess: true, start: start), .active)
+}
+
 // MARK: - 1. Config.normalize
 
 print("Config:")
@@ -360,11 +372,12 @@ runTest("多轮校验后直写仍未生效时自动走 keyevent 回退并回传�
 }
 
 print("BleProtocol:")
-runTest("编码七条命令，以单个换行符收尾") {
+runTest("编码蓝牙命令，以单个换行符收尾") {
     let commands: [(BleProtocol.Command, String)] = [
         (.auth("令牌 ' \""), "AUTH 令牌 ' \"\n"),
         (.state, "STATE\n"), (.source(29), "SOURCE 29\n"), (.volume(0), "VOLUME 0\n"),
         (.mute, "MUTE\n"), (.backlight(100), "BACKLIGHT 100\n"), (.ping, "PING\n"),
+        (.wake, "WAKE\n"),
     ]
     for (command, expected) in commands {
         try expectEqual(try command.encode(), Data(expected.utf8))
@@ -403,6 +416,11 @@ runTest("解析完整状态与鉴权失败，拒绝不合协议的应答") {
     try expectEqual(state.volumeMax, 100)
     try expectEqual(state.muted, false)
     try expectEqual(state.backlight, 65)
+    try expectEqual(state.canWake, nil)
+    let wakeCapable = try BleProtocol.Response.decode(Data(#"{"ok":true,"cmd":"STATE","canWake":true}"#.utf8))
+    try expectEqual(wakeCapable.canWake, true)
+    let woke = try BleProtocol.Response.decode(Data(#"{"ok":true,"cmd":"WAKE"}"#.utf8))
+    try expectEqual(woke.cmd, .wake)
     let denied = try BleProtocol.Response.decode(Data(#"{"ok":false,"cmd":"AUTH","err":"unauthorized"}"#.utf8))
     try expectEqual(denied.ok, false)
     try expectEqual(denied.err, "unauthorized")

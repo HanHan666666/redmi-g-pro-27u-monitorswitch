@@ -1,5 +1,15 @@
 import Foundation
 
+enum VolumeKeyStatus: Equatable {
+    case off, needsAccess, unavailable, active
+
+    static func resolve(enabled: Bool, hasAccess: @autoclosure () -> Bool, start: () -> Bool) -> Self {
+        guard enabled else { return .off }
+        guard hasAccess() else { return .needsAccess }
+        return start() ? .active : .unavailable
+    }
+}
+
 enum VolumeKeyAction: Equatable {
     case volumeUp(isRepeat: Bool)
     case volumeDown(isRepeat: Bool)

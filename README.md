@@ -81,7 +81,9 @@ Windows 版额外的桌面平台适配：
 ./install.sh        # 构建并安装到 /Applications，然后启动
 ```
 
-> 提示：如果开启了「接管键盘音量键」并频繁本地重新编译安装，可在「钥匙串访问」中创建一个名为 `MonitorSwitch Dev` 的本地自签名代码签名证书；`build.sh` 会自动使用它签名，覆盖安装后不再需要反复重新勾选辅助功能权限。
+开启「接管键盘音量键」后，点「打开系统设置」。macOS 27.3 起，在「隐私与安全性 → 系统与 App 保护覆盖」里点「＋」添加正在运行的 MonitorSwitch。可用「在访达中显示」定位。较早版本请查看「辅助功能」。仅在信任应用时授权，拒绝后仍可使用菜单栏调节音量。若更新后权限失效，请核对列表中的旧项并重新添加。
+
+本地构建可用 `CODESIGN_IDENTITY` 指定固定的代码签名证书。GitHub Actions 发布可配置 `MACOS_CERTIFICATE_BASE64`（Developer ID Application 的 p12 文件经 Base64 编码）和 `MACOS_CERTIFICATE_PASSWORD`。保持签名身份和应用标识一致有助于保留授权。未配置时使用临时签名，更新后可能需要重新授权。
 
 macOS 版本号由根目录的 `VERSION.txt` 管理。推送 `macos-v1.3.1` 这样的标签会自动构建并发布 macOS ZIP、显示器端 `MonitorSwitchBLE-*.apk` 及对应 SHA-256 校验文件，标签版本须与 `VERSION.txt` 一致。
 

@@ -2,7 +2,7 @@
 # 构建 MonitorSwitch.app
 # 签名策略（优先级从高到低）：
 #   1. 环境变量 CODESIGN_IDENTITY 指定证书（如 CODESIGN_IDENTITY="MonitorSwitch Dev" ./build.sh）
-#   2. 自动探测本机钥匙串中名为 "MonitorSwitch Dev" 的自签名代码签名证书（重编译安装不掉辅助功能权限）
+#   2. 自动探测本机钥匙串中名为 "MonitorSwitch Dev" 的自签名代码签名证书
 #   3. 回退为 ad-hoc 签名（-）
 set -euo pipefail
 cd "$(dirname "$0")"

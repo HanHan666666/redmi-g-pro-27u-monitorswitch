@@ -1,7 +1,6 @@
 import AppKit
-import ApplicationServices
 
-/// 全局系统音量键拦截器（基于 CGEventTap，需辅助功能权限）。
+/// 全局系统音量键拦截器（主动过滤媒体键需要监听输入事件权限）。
 /// 事件分类与修饰键策略完全委托给纯状态机 VolumeKeyPolicy，便于单测覆盖。
 final class VolumeKeyInterceptor {
     // IOKit hidsystem 稳定常量，避免直接依赖 C 宏导入差异
@@ -19,20 +18,15 @@ final class VolumeKeyInterceptor {
     var shouldCapture: () -> Bool = { false }
     var onAction: (VolumeKeyAction) -> Void = { _ in }
 
-    var isRunning: Bool { eventTap != nil }
-
-    static func isAccessibilityTrusted(prompt: Bool = false) -> Bool {
-        if prompt {
-            let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
-            return AXIsProcessTrustedWithOptions(options)
-        }
-        return AXIsProcessTrusted()
+    private var isRunning: Bool {
+        guard let tap = eventTap else { return false }
+        return CFMachPortIsValid(tap) && CGEvent.tapIsEnabled(tap: tap)
     }
 
     @discardableResult
     func start() -> Bool {
-        if eventTap != nil { return true }
-        guard Self.isAccessibilityTrusted(prompt: false) else { return false }
+        if isRunning { return true }
+        stop()
 
         let mask = CGEventMask(1) << Self.nxSysDefinedType
         let callback: CGEventTapCallBack = { _, type, event, userInfo in
@@ -52,11 +46,18 @@ final class VolumeKeyInterceptor {
             return false
         }
 
-        let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
+        guard let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) else {
+            CFMachPortInvalidate(tap)
+            return false
+        }
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
         eventTap = tap
         runLoopSource = source
+        guard isRunning else {
+            stop()
+            return false
+        }
         return true
     }
 

@@ -125,6 +125,17 @@ struct PanelContent: View {
                         .frame(height: 26)
                 }
                 Spacer()
+                if state.connectionMode == .bluetooth {
+                    Button { state.wakeDisplay() } label: {
+                        Label(state.isWakingDisplay ? "开机中…" : "开机", systemImage: "power")
+                            .padding(.horizontal, 8)
+                            .frame(height: 26)
+                    }
+                    .disabled(!state.online || !state.bluetoothWakeSupported || state.isWakingDisplay)
+                    .help(state.online && !state.bluetoothWakeSupported
+                          ? "需要支持蓝牙开机的显示器端应用"
+                          : "通过蓝牙唤醒待机中的显示器")
+                }
                 Button { state.refresh() } label: {
                     Image(systemName: "arrow.clockwise")
                         .frame(width: 26, height: 26)

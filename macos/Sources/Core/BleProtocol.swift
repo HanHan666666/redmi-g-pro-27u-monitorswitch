@@ -13,11 +13,12 @@ enum BleProtocol {
         case mute = "MUTE"
         case backlight = "BACKLIGHT"
         case ping = "PING"
+        case wake = "WAKE"
     }
 
     enum Command {
         case auth(String)
-        case state, source(Int), volume(Int), mute, backlight(Int), ping
+        case state, source(Int), volume(Int), mute, backlight(Int), ping, wake
 
         var name: CommandName {
             switch self {
@@ -28,6 +29,7 @@ enum BleProtocol {
             case .mute: return .mute
             case .backlight: return .backlight
             case .ping: return .ping
+            case .wake: return .wake
             }
         }
 
@@ -48,7 +50,7 @@ enum BleProtocol {
             case .backlight(let value):
                 guard (1...100).contains(value) else { throw ProtocolError.invalidCommand }
                 argument = String(value)
-            case .state, .mute, .ping:
+            case .state, .mute, .ping, .wake:
                 argument = nil
             }
             let data = Data((name.rawValue + (argument.map { " " + $0 } ?? "") + "\n").utf8)
@@ -72,6 +74,7 @@ enum BleProtocol {
         let volumeMax: Int?
         let muted: Bool?
         let backlight: Int?
+        let canWake: Bool?
 
         static func decode(_ line: Data) throws -> Self {
             let response = try JSONDecoder().decode(Self.self, from: line)
