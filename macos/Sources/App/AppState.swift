@@ -15,8 +15,6 @@ final class AppState: ObservableObject {
     @Published private(set) var connectionMode = Config.connectionMode
     @Published private var bluetoothStatus = BleClient.Status.stopped
     @Published private var bluetoothError: String?
-    @Published private(set) var bluetoothWakeSupported = false
-    @Published private(set) var isWakingDisplay = false
 
     @Published var captureVolumeKeys: Bool {
         didSet {
@@ -123,8 +121,6 @@ final class AppState: ObservableObject {
     private func startConnection() {
         connectionVersion += 1
         online = false
-        bluetoothWakeSupported = false
-        isWakingDisplay = false
         currentSource = nil
         adbMissing = false
         jarReady = false
@@ -188,7 +184,6 @@ final class AppState: ObservableObject {
             bleVolumeQueue = queue
             refreshBleState()
         } else {
-            bluetoothWakeSupported = false
             resetBleVolume()
             lastKnownVolume = -1
             lastKnownBacklight = -1
@@ -235,7 +230,6 @@ final class AppState: ObservableObject {
     }
 
     private func applyBleState(_ response: BleProtocol.Response) {
-        bluetoothWakeSupported = response.canWake == true
         currentSource = response.source
         if let value = response.backlight, !isDraggingBacklight {
             lastKnownBacklight = value
@@ -249,24 +243,6 @@ final class AppState: ObservableObject {
             lastKnownVolume = value
             volume = Double(value)
             isMuted = confirmedBleMuted
-        }
-    }
-
-    func wakeDisplay() {
-        guard connectionMode == .bluetooth, online, bluetoothWakeSupported, !isWakingDisplay else { return }
-        let version = connectionVersion
-        isWakingDisplay = true
-        // 用单独的结果文案，避免把收到蓝牙写入确认误当作显示器已经亮屏。
-        ble.send(.wake) { [weak self] response in
-            MainActor.assumeIsolated {
-                guard let self, self.connectionVersion == version else { return }
-                self.isWakingDisplay = false
-                self.bluetoothError = switch response?.err {
-                case nil where response?.ok == true: nil
-                case "unsupported", "unknown_command": "此显示器端版本不支持蓝牙开机"
-                default: "未能确认显示器已亮屏"
-                }
-            }
         }
     }
 

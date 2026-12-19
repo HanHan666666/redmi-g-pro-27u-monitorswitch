@@ -377,7 +377,6 @@ runTest("编码蓝牙命令，以单个换行符收尾") {
         (.auth("令牌 ' \""), "AUTH 令牌 ' \"\n"),
         (.state, "STATE\n"), (.source(29), "SOURCE 29\n"), (.volume(0), "VOLUME 0\n"),
         (.mute, "MUTE\n"), (.backlight(100), "BACKLIGHT 100\n"), (.ping, "PING\n"),
-        (.wake, "WAKE\n"),
     ]
     for (command, expected) in commands {
         try expectEqual(try command.encode(), Data(expected.utf8))
@@ -416,11 +415,6 @@ runTest("解析完整状态与鉴权失败，拒绝不合协议的应答") {
     try expectEqual(state.volumeMax, 100)
     try expectEqual(state.muted, false)
     try expectEqual(state.backlight, 65)
-    try expectEqual(state.canWake, nil)
-    let wakeCapable = try BleProtocol.Response.decode(Data(#"{"ok":true,"cmd":"STATE","canWake":true}"#.utf8))
-    try expectEqual(wakeCapable.canWake, true)
-    let woke = try BleProtocol.Response.decode(Data(#"{"ok":true,"cmd":"WAKE"}"#.utf8))
-    try expectEqual(woke.cmd, .wake)
     let denied = try BleProtocol.Response.decode(Data(#"{"ok":false,"cmd":"AUTH","err":"unauthorized"}"#.utf8))
     try expectEqual(denied.ok, false)
     try expectEqual(denied.err, "unauthorized")
